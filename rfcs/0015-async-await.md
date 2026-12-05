@@ -26,7 +26,7 @@ async expected<Page, http_errc> fetch_page(std::string_view url) {
 
 The syntax follows JavaScript. The semantics keep the parts of JavaScript's model that survive compilation without a garbage collector: a call starts running at once, one scheduler ships with the language, and control changes hands only at `await`. They drop the parts that depend on a collector. A task has one owner and cannot be left running unobserved.
 
-The syntax above, eager start, a single-threaded scheduler and cancellation delivered as an ordinary error are the owner's chosen direction. Most of the remaining semantics are recommendations with open questions, listed in [Unresolved questions](#unresolved-questions). Nothing here is implemented.
+The syntax above, eager start, a single-threaded scheduler, cancellation delivered as an ordinary error, and cancel-and-wait for child tasks when `?` exits are the owner's chosen direction. The remaining semantics are recommendations with open questions, listed in [Unresolved questions](#unresolved-questions). Nothing here is implemented.
 
 ## Motivation and goals
 
@@ -111,7 +111,7 @@ Whether `async int main()` is also accepted, with the scheduler started by the p
 
 ### Tasks have one owner and must finish
 
-A task is a move-only value. It must be awaited or moved before its scope ends; cancelling a task is itself an awaited operation. Leaving a task unobserved is a compile-time error:
+A task is a move-only value. It must be awaited or moved before its scope ends; cancelling a task is itself an awaited operation. Leaving a task unobserved is a compile-time error. The one exception is an exit through `?`, described below:
 
 ```gti
 async void careless() {
@@ -145,7 +145,7 @@ The task is a carrier of the loans its arguments created, under the rules that a
 
 - `await` in a function not marked `async`: error, with a fix-it to add `async` where the function's callers allow it.
 - `await` applied to a value that is not awaitable: error naming the operand type.
-- A task discarded, or still owned at scope exit on some path: error at the creation site, with the path.
+- A task discarded, or still owned when its scope ends normally or through `return`, `break` or `continue`: error at the creation site, with the path. An exit through `?` is not an error; the task is asked to cancel and awaited.
 - Use of a place while a live task holds a conflicting loan on it: the existing loan diagnostics, with the task named as the holder.
 - An async function used where a synchronous callable type is expected: error naming both signatures.
 
@@ -173,7 +173,7 @@ The rules are stated for any user-defined type. No rule names a standard-library
 - A task that finished before the caller awaited it holds its result. Awaiting it does not suspend.
 - `await` evaluates its operand once. If the operand is complete, evaluation continues without suspending. Otherwise the current function suspends and control returns to whoever resumed it, in the end the scheduler.
 - A suspended function resumes on the same thread, at the `await`, when its operand completes.
-- No other construct suspends. Between two `await` expressions a function runs without interleaving from any other task on its scheduler. The one proposed exception is cleanup of outstanding child tasks on early exit, described under [Cancellation and early exit](#cancellation-and-early-exit).
+- No other construct suspends. Between two `await` expressions a function runs without interleaving from any other task on its scheduler. The one exception is cleanup of unfinished child tasks when `?` exits, described under [Cancellation and early exit](#cancellation-and-early-exit).
 
 ### Ownership and lifetime
 
@@ -181,12 +181,12 @@ The rules are stated for any user-defined type. No rule names a standard-library
 - Because the frame does not move, a local may hold a reference to another local of the same function across an `await`. This needs no user-visible pinning concept.
 - By-value parameters are moved into the frame. Reference parameters stay references, and the returned task carries the corresponding loans for as long as it is live.
 - A task value is subject to the existing rules for a value that stores borrowed state: it cannot be returned or stored beyond the lifetime of what it borrows, and it cannot cross to `std::thread::start`.
-- A task that is awaited is consumed. A task must be consumed on every path that leaves its scope; the check is a definite-consumption analysis on the function body.
+- A task that is awaited is consumed. A task must be consumed on every path that leaves its scope, except a path that leaves through `?` propagation; the check is a definite-consumption analysis on the function body.
 - Destruction of frame locals follows ordinary lexical cleanup order at the point the function returns. A frame is freed only after its function has returned; no frame is destroyed while suspended.
 
 ### Cancellation and early exit
 
-How cancellation is observed was decided by the owner on 2026-12-05. The early-exit rule is still a recommendation, under question 4.
+How cancellation is observed and what happens to child tasks on early exit were decided by the owner on 2026-12-05.
 
 - A cancelled function is never torn down at an `await`. Once started, an async function leaves only through `return` or `?`, as a synchronous function does.
 - Cancellation is a request. `task.cancel()` consumes the task and yields an awaitable whose result is the task's own result type. The canceller therefore sees whether the task stopped with a cancellation error, failed for another reason, or had already finished.
@@ -202,13 +202,20 @@ Three details follow from that decision. The draft recommends an answer to each;
 - **Where `cancelled` is spelled.** An operation that already has an error enumeration reports cancellation through a `cancelled` value added to that enumeration, so `std.tcp` operations report it through the `std.tcp` error type. Operations with no error type of their own, such as a sleep or a channel receive, share one small enumeration in the async library. There is no universal cancellation type that every async function must return, and no implicit conversion between error types beyond what `?` already permits. A task can also ask whether cancellation has been requested, through a library query that does not suspend, so a long computation can stop itself between waits.
 - **Timeouts.** A timeout is the same request, not a second mechanism. It is a library operation written in source: it starts a timer beside the task, and if the timer finishes first it asks the task to cancel and waits for it to return. Waiting operations therefore need no timeout parameter of their own. The interrupted operation reports `cancelled`, since it cannot know why it was asked; the timeout operation's own result says that the deadline passed and still carries the task's result. Its exact type belongs to the combinator design, question 13.
 - **Interruptible and infallible waits.** Every standard-library operation that can wait for an unbounded or caller-chosen time is interruptible and therefore fallible. This includes sleep: there is one sleep, and its result can be `cancelled`. There is no infallible twin. An infallible sleep would make a cancel request wait for the full duration, and a sleep that returned early without saying so would turn a polling loop into a busy loop once the request is sticky. Infallible awaitables are reserved for operations that complete promptly, such as yielding to the scheduler. The cost is that a function which sleeps must either be fallible or handle the result where it sleeps.
-- Recommended, not decided: when a function leaves a scope early through `return` or `?` while a child task it owns is unfinished on that path, the child is asked to cancel and the parent does not finish until the child has returned. The parent's locals that the child borrows are destroyed after that. This is the one implicit suspension, and it is why the unconsumed-task check exempts early-exit paths. The alternative is to reject such a `return` or `?`.
+- When `?` propagates a residual out of a scope while a task owned in that scope is unfinished, the exit performs cancel-and-wait:
+  1. every unfinished task owned by the scopes being left is asked to cancel, all before any is awaited, so they wind down together;
+  2. the function waits until each has returned, and their results are discarded;
+  3. the scopes' locals are then destroyed in ordinary lexical order, after the tasks that may borrow them;
+  4. the residual is delivered to the function's own awaiter.
+- This wait is the one suspension not written as `await`. It occurs after the function's own statements have finished executing; only cleanup follows it.
+- Every other exit with an unfinished owned task is a compile-time error: reaching the end of the scope, `return`, `break` and `continue`. The program must await the task or await its `cancel()` first.
+- The same rule applies to any type that owns unfinished tasks, such as a task group.
 
 ### Interaction with existing features
 
 - `?`: unchanged. It applies to the value `await` produces. The residual becomes the task's result.
 - Threads: a task and its scheduler belong to one thread, and a suspended function always resumes on the thread that started it. A task may therefore hold a value that is not transfer-capable across an `await`, and two tasks on one scheduler may share a reference to a value that is not share-capable. `std::parallel_invoke` and `std::thread` are unaffected. A long computation or a blocking call between two `await` expressions stalls every task on that scheduler, so a way to hand such work to a thread and await its result is required; its design is question 14.
-- Mutex guards: holding a `std::mutex` guard across an `await` is rejected in the first version, since the lock would be held while unrelated tasks run, and another task on the same thread that tried to take it would block the scheduler it needs in order to be released.
+- Mutex guards: holding a `std::mutex` guard across an `await` is rejected, through the general type property recommended under question 17, since the lock would be held while unrelated tasks run, and another task on the same thread that tried to take it would block the scheduler it needs in order to be released.
 - `constexpr`: an async function is not usable in a constant context.
 - `unsafe` and raw pointers: a raw pointer held across an `await` keeps its existing unsafe obligations. The frame's fixed address makes a pointer to a frame local valid for the local's lifetime.
 - Panics: a panic in a task is terminal, as it is elsewhere. Tasks do not catch or transport panics.
@@ -284,6 +291,8 @@ Acceptance needs at least: a many-connection echo or HTTP server compared agains
 - **Stackful tasks (Go, Java virtual threads).** Every function can suspend, so there is no `async` marker and no split between sync and async APIs. The costs are a stack per task, a runtime that switches stacks, harder C interop, and no visible mark where interleaving can happen. It would make borrow reasoning across suspension implicit everywhere rather than explicit at `await`.
 - **LLVM coroutine intrinsics for the transform.** Less compiler code. It moves frame layout and suspend semantics out of verified MIR and into a backend, which contradicts the directional phase rule and would hide the frame from GTI's borrow and cleanup verification.
 - **Cancellation by tearing the frame down (Rust).** A cancelled task's frame is destroyed at its current `await`: its locals' destructors run and no value is produced. It is prompt and guaranteed, needs no error values, and makes early exit of a parent immediate, with no wait for the child. It puts an exit that is written nowhere on every `await`, loses any work held in locals at that point, which is the source of Rust's cancel-safety defects, and needs a generated and verified destroy path for every suspend point. GTI has no other unwritten exit, since it has no exceptions and panics are terminal. Not chosen; see the decision record.
+- **Reject every early exit while a child task is unfinished.** No suspension outside `await` at all. It makes the basic concurrent pattern, two tasks started and then awaited with `?`, fail to compile, because the first `?` can leave with the second task running; each such exit would need hand-written cancellation. Not chosen; see the decision record.
+- **Cancel and wait on every early exit, including `return`.** One rule fewer. A `return` with a task still running is more likely a forgotten `await` than an intent to cancel, so the draft keeps it an error. Not chosen.
 - **A multi-threaded, work-stealing default scheduler (Rust's Tokio, Go).** A task may resume on any thread, so idle threads take work from busy ones and uneven or CPU-mixed load is balanced without user effort. The price is that everything a task holds across an `await` must be transfer-capable, shared state needs locks or atomics again, and the guarantee that nothing interleaves between two `await` expressions is lost. Not chosen; see the decision record.
 - **A user-selectable executor (Rust).** More flexible. It splits the ecosystem by runtime and puts a choice in front of every new user. One scheduler in `std` is the simpler default; a replaceable scheduler can be considered once the contract is proven.
 - **Garbage-collected or reference-counted tasks (JavaScript, Swift).** Removes the single-owner rule and permits floating tasks. It needs shared ownership of every frame and gives up scoped borrowing.
@@ -292,28 +301,55 @@ The tradeoff in the proposed design: the owner accepts function colouring and a 
 
 ## Unresolved questions
 
+Questions 1 to 4 are resolved by the owner. Every other question carries the draft's recommendation, which is not a decision.
+
 Core questions to settle before acceptance:
 
 1. **Eager or lazy start.** Resolved on 2026-12-05: eager. See the decision record. The consequences that remain open are question 4, since a started child must be cleaned up on early exit, and question 6, since a stored task needs a stable frame address from the call onward.
-2. **Scheduler threading.** Resolved on 2026-12-05: single-threaded, and a task never moves threads. See the decision record. What remains open is question 14, and how a program starts and coordinates one scheduler per thread.
+2. **Scheduler threading.** Resolved on 2026-12-05: single-threaded, and a task never moves threads. See the decision record. One detail is open, how a program runs one scheduler per thread. Recommendation: nothing new in the language or scheduler. Each thread started with `std::thread::start` calls `std::async::run` on its own top-level task, and schedulers share nothing. How several threads accept on one listening address is a `std.tcp` matter for a separate proposal.
 3. **How cancellation is observed.** Resolved on 2026-12-05: as an ordinary error from the operation the task is waiting on; a function is never torn down at an `await`. See the decision record. Three details are still open, each with a recommendation under [Cancellation and early exit](#cancellation-and-early-exit): `cancelled` is a value of each operation's own error enumeration, with one shared enumeration for operations that have none; a timeout is a library operation that uses the same request; and every unbounded standard-library wait, including sleep, is interruptible and fallible with no infallible twin.
-4. **Cleanup of child tasks on early exit.** Narrowed by the answer to question 3 to two options. Either the child is asked to cancel and the parent waits for it to return, which is an implicit suspension after the parent's own code has finished; or `return` and `?` are rejected while an owned task is unfinished, which is stricter and has no implicit suspension. The draft recommends the first. Because cancellation is cooperative, the first option's wait is as long as the child takes to return.
-5. **Function colouring and the standard library.** Blocking `std.tcp`, `std.http` and `std.process` exist. Options are async twins beside them (for example under `std::async`), async-only I/O with `run` for synchronous callers, or one API generic over the mode. The draft assumes twins and does not design them.
-6. **Frame allocation.** Heap allocation per task with elision for directly awaited calls, or always heap. Elision needs the callee's frame size at the call site, which interacts with separate compilation, recursion and module interfaces (ADR 024, ADR 032).
-7. **Structured tasks only.** The draft has no detach. Long-lived background work, such as a server's accept loop spawning a task per connection, then needs a task-group or nursery type that owns a dynamic set of tasks. Is that group part of the first version, and what is its shape?
-8. **Borrowing across `await`.** The draft relies on existing loan and carrier rules and on RFC 0004 if lifetime parameters land. Does a task type need a lifetime parameter in its spelling, or can the carrier rules stay implicit?
-9. **Stackless or stackful.** The draft chooses stackless frames. Confirm that the cost of colouring is accepted against the alternative above.
-10. **The awaitable protocol.** Should `await` accept only `std::task<T>`, or any type satisfying a prelude concept bound by declaration identity as `std::tryable` is? A protocol lets the library define timers, readiness and channels in source. What is the minimum contract between an awaitable and the frame that waits on it?
+4. **Cleanup of child tasks on early exit.** Resolved on 2026-12-05: cancel and wait when the exit is through `?`; a compile-time error for every other exit with an unfinished owned task. See the decision record.
+5. **Function colouring and the standard library.** Blocking `std.tcp`, `std.http` and `std.process` exist. Options are async twins beside them, async-only I/O with `run` for synchronous callers, or one API generic over the mode.
+   - Recommendation: async twins in parallel modules, for example `std.async.tcp`, with the same operation names, the same error types and their own owner types. A blocking socket and a socket registered with a scheduler are different states, so a value converts between the two by move.
+   - Protocol logic that performs no I/O, such as the HTTP codec of RFC 0011 and the stream composition of RFC 0010, is written once and used by both.
+   - The blocking APIs stay. Async-only I/O would put a scheduler into every small program. An API generic over the mode needs a way to abstract over `async` itself, which is a larger language feature than this RFC and is not proposed.
+   - Accepted cost: two surfaces to document and keep consistent. Porting a function is adding `async` and `await` and changing an import.
+6. **Frame allocation.** Where a frame lives, and when a call allocates.
+   - Recommendation: placement is decided by fixed rules of the frame transform, not by optimization level, so the allocation count of a program is predictable in every build mode.
+   - `await f(args)` written directly: the callee's frame is part of the caller's frame. No allocation.
+   - A task held in a local that is only awaited, cancelled or passed by reference: its frame is a slot in the owner's frame. No allocation.
+   - A task that is moved, including into a task group or out of the function: one heap allocation, made at the call.
+   - A call that closes a recursion cycle, and a call whose callee frame size is not visible to the caller, which is the compiled-library boundary of ADR 032: one heap allocation. Frame layout is not part of a library's published interface.
+   - Heap frames use the program's ordinary allocator. A per-task allocator choice is deferred.
+7. **Structured tasks only.** With no detach, dynamic sets of tasks need an owner.
+   - Recommendation: no detach, permanently. A task group type in the async library is part of the first usable version, in slice 3.
+   - A group owns any number of tasks of one result type. Tasks are moved in; the group yields results as tasks finish; and a group is consumed by awaiting it to completion or cancelling it. The rules of question 4 apply to it as they do to a single task.
+   - A group carries the loans of its members, so tasks in a group may borrow anything that outlives the group. Expressing that for a container of borrowing values depends on RFC 0003 or RFC 0004; until one lands, group members may hold only owned state.
+   - Work meant to last for the whole program belongs to a group owned by the entry function.
+8. **Borrowing across `await`.** Whether a task's borrows appear in its type.
+   - Recommendation: no lifetime parameter in ordinary use. `std::task<T>` is written without one, and a call infers that the task depends on every reference argument and on every by-value argument that itself stores borrowed state, since the frame holds them all.
+   - Returning a task from a function, or storing one in a field, uses the origin-summary rules that already apply to any value with stored borrowed state. If RFC 0004 lands, its lifetime spelling applies to tasks as to any other such type, with no rule specific to tasks.
+   - Slice 1 does not wait for RFC 0004.
+   - Sibling tasks that need to mutate one shared value cannot both hold exclusive loans. A single-thread shared-mutation type for that case is a separate library proposal.
+9. **Stackless or stackful.**
+   - Recommendation: confirm stackless frames. The decisions on questions 1 to 4 already depend on them: the guarantee that nothing interleaves between two `await` expressions needs suspension to be marked, and cancellation as an error needs every wait to be a visible expression.
+   - Stackless frames also need no stack switching in the runtime, no per-task stack reservation, and no special handling when a task calls into C.
+   - Accepted cost: function colouring, addressed by question 5.
+10. **The awaitable protocol.** What `await` accepts.
+    - Recommendation: a prelude concept, `std::awaitable`, bound by declaration identity as `std::tryable` is under ADR 029. `std::task<T>` is one conforming type; timers, readiness, channels and task groups are others, all written in source.
+    - Minimum contract: a result type; a query for whether the value is already complete; an operation that registers the waiting frame, given an opaque handle that resumes it exactly once; an operation that consumes the value and yields the result; and an operation that forwards a cancellation request.
+    - The operand is evaluated once, stored in the waiting frame, and does not move while registered, so a conforming type may hand out its own address during the wait.
+    - Staging: the protocol exists from slice 1 but only standard-library types may conform until the scheduler contract has been exercised by slices 2 to 4. User conformance is opened by a later decision.
 
 Secondary questions:
 
-11. Is `async int main()` accepted, and what starts and stops its scheduler?
-12. Async lambdas: which capture forms are allowed, given the callable-ownership plan's open items?
-13. Combinators: the shapes of "all", "first to finish" and timeouts. Under the answer to question 3, "first to finish" asks the losers to cancel and waits for them to return.
-14. How async code runs blocking or CPU-bound work without stalling the scheduler. The single-threaded decision makes this a requirement for the first usable version, not an optional extra.
-15. Whether `async` and `await` are reserved one release ahead of the feature.
-16. Debugger and panic-report presentation of a chain of suspended tasks.
-17. Whether a guard held across `await` is rejected by a general rule (a type property) rather than a rule about mutexes, in line with the principle that a language rule is not a library exception.
+11. **`async int main()`.** Recommendation: accepted. It is equivalent to a synchronous entry function that passes the body to `std::async::run` and returns its result. The scheduler stops when the entry task returns; because tasks are structured, none can remain.
+12. **Async lambdas.** Recommendation: not in slice 1; named async functions cover the first slices. When added, the form is `async` before the capture list, the captures stay in the closure object, and a call borrows the closure for the life of the returned task, so no capture form is added beyond those the callable-ownership plan already admits.
+13. **Combinators.** Recommendation: three library operations with JavaScript's names where one exists. `all` awaits every task and returns every result; it cancels nothing. `race` returns the first result and which task produced it, then asks the others to cancel and waits for them. `timeout` is `race` against a timer, with a result that says whether the deadline passed and still carries the task's result. JavaScript's `any` and `allSettled` are not needed, since results are values and not rejections. The result types depend on the tuple and sum facilities available and belong to the library proposal.
+14. **Blocking and CPU-bound work.** Required for the first usable version. Recommendation: one library operation that runs a callable on another thread and is awaited for its result. The callable and its captures cross by owned transfer under the rule `std::thread::start` already enforces, so nothing borrowed crosses. A cancellation request makes the awaiting task receive `cancelled` at once; the thread runs to completion, its result is dropped, and `std::async::run` joins such threads before it returns. The first version starts one thread per call; a pool is added only on measurement. It depends on a cross-thread wake for the scheduler's reactor, which `std.tcp` lists as not yet provided.
+15. **Reserving the keywords early.** Recommendation: yes. Reserve `async` and `await` in the release before slice 1, with a diagnostic that names this RFC, and check published packages for uses first.
+16. **Debugging and panic reports.** Recommendation: each frame already records the frame awaiting it, so the chain of awaiters is a logical call stack. A panic report prints that chain after the native stack, one line per pending `await` with its source location, from a static table indexed by suspend state. Debug information describes frame locals relative to the frame pointer passed to the resume function, so a debugger shows them when stopped inside a resumed function. Listing all suspended tasks in a debugger is deferred.
+17. **Values that must not be held across `await`.** Recommendation: a general type property, not a rule about mutexes. A type's author declares that its values may not be live across a suspension; the property propagates to any type with such a field; and the check runs on the liveness analysis that builds the frame. The standard mutex guards declare it, and a user-defined guard can. Thread affinity is not the right existing property, because a task never changes threads. The attribute's spelling is undecided.
 
 Deliberately deferred: generators, async iteration, async destructors, async concept members and virtual dispatch, a multi-threaded scheduler, detached tasks.
 
@@ -349,6 +385,7 @@ The RFC as a whole has no decision yet. The entries below record the owner's dec
 - 2026-12-05: the owner chose eager start (unresolved question 1). A call to an async function runs until its first real suspension and then returns its task, so two unawaited calls run concurrently. Rationale: it is the behaviour the JavaScript-style syntax leads a reader to expect; GTI's non-moving, compiler-owned frames already avoid `Pin`, which removes the main benefit lazy start has in Rust; and no combinator is needed for the common concurrent case. Accepted costs: loans and side effects begin at the call rather than at the `await`, a started child task must be cancelled and cleaned up on early exit, and a stored task that the compiler cannot place in its owner's frame costs one allocation. This decides question 1 only; the RFC remains a draft.
 - 2026-12-05: the owner chose a single-threaded scheduler (unresolved question 2), with the rule that a task never moves to another thread stated as permanent. Rationale: it removes transfer and share requirements from everything held across an `await`, which is the main source of difficulty in Rust's model; it preserves the JavaScript guarantee that nothing else runs between two `await` expressions; and one scheduler per thread is sufficient for I/O-bound servers. Accepted costs: no balancing of work between threads, one slow or blocking task stalls its whole scheduler, and the choice is hard to reverse once code depends on it. Condition: a later multi-threaded facility must be a separate, explicit operation that requires transfer-capable tasks, and must not change the behaviour of a plain task. This decides question 2 only; the RFC remains a draft.
 - 2026-12-05: the owner chose that cancellation is observed as an ordinary error (unresolved question 3). A cancellation request is forwarded to the operation the task is waiting on, which completes with its error type's `cancelled` value; functions above it propagate that with `?`; a function is never torn down at an `await`; and the awaited `cancel()` returns the task's result. Rationale: every exit from a GTI function stays written in its source, as it is for synchronous code; work in progress is not silently lost, which avoids Rust's cancel-safety defects; it matches JavaScript's abort model as well as Go's and C#'s; and the frame transform needs no path that destroys a suspended frame. Accepted costs: cancellation is cooperative and not guaranteed to be prompt, every interruptible operation must be fallible and its error type must carry `cancelled`, and a parent that exits early must wait for a running child to return rather than destroying it at once. This decides question 3 and narrows question 4; the RFC remains a draft.
+- 2026-12-05: the owner chose cancel-and-wait on `?` exit (unresolved question 4). When `?` propagates out of a scope that owns unfinished tasks, they are all asked to cancel, the function waits for them to return, their results are discarded, locals are destroyed, and the residual is then delivered. Any other exit with an unfinished owned task is a compile-time error. Rationale: the alternative of rejecting such exits makes the concurrent pattern that eager start exists for fail to compile; limiting the implicit behaviour to `?` keeps a forgotten `await` an error on deliberate exits. Accepted costs: one suspension that is not written as `await`, occurring after the function's own statements have finished; the propagated error is delayed until the slowest child returns, without bound if a child ignores cancellation; and a child's own result, including an error, is discarded on this path. This decides question 4; the RFC remains a draft.
 
 ## References
 
