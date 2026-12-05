@@ -26,7 +26,7 @@ async expected<Page, http_errc> fetch_page(std::string_view url) {
 
 The syntax follows JavaScript. The semantics keep the parts of JavaScript's model that survive compilation without a garbage collector: a call starts running at once, one scheduler ships with the language, and control changes hands only at `await`. They drop the parts that depend on a collector. A task has one owner and cannot be left running unobserved.
 
-The syntax above and eager start are the owner's chosen direction. Most of the remaining semantics are recommendations with open questions, listed in [Unresolved questions](#unresolved-questions). Nothing here is implemented.
+The syntax above, eager start and a single-threaded scheduler are the owner's chosen direction. Most of the remaining semantics are recommendations with open questions, listed in [Unresolved questions](#unresolved-questions). Nothing here is implemented.
 
 ## Motivation and goals
 
@@ -47,7 +47,7 @@ Success means the many-connection server from RFC 0011 can be written as one `as
 ## Non-goals
 
 - Generators and `yield`. They share the frame transform but need their own surface design.
-- A multi-threaded, work-stealing scheduler. The first scheduler runs on one thread.
+- A multi-threaded, work-stealing scheduler. A scheduler runs on one thread and a task never moves to another. A program scales by running one scheduler per thread.
 - Detached or background tasks that outlive the scope that started them.
 - Async iteration (`for await`), async destructors, and async functions in concepts or virtual dispatch.
 - Replacing `std::thread` or `std::parallel_invoke`. Those remain the tools for CPU-bound parallel work.
@@ -163,7 +163,7 @@ The rules are stated for any user-defined type. No rule names a standard-library
 
 - An async function declared `async T f(P...)` has call type `std::task<T>`. `T` may be `void`.
 - `await operand` requires the operand to satisfy the awaitable protocol and has that protocol's result type. For `std::task<T>` the result is `T`. When the result is `void`, `await operand` is a statement.
-- `std::task<T>` is move-only. It is not copyable, not shareable, and in the first version not transferable to another thread.
+- `std::task<T>` is move-only. It is not copyable, not shareable, and not transferable to another thread. This is a permanent property of the type, not a first-version limit. If tasks that move between threads are added later, they arrive as a separate, explicit way to start a task that requires the task to be transfer-capable, checked as `std::thread::start` checks its argument today.
 - A `return` in an async function initializes the task's result as a `return` in a synchronous function initializes its return object. Implicit return movement is unchanged.
 
 ### Evaluation order and start
@@ -195,7 +195,7 @@ This area is the least settled. The recommended rules are:
 ### Interaction with existing features
 
 - `?`: unchanged. It applies to the value `await` produces. The residual becomes the task's result.
-- Threads: a task and its scheduler belong to one thread. `std::parallel_invoke` and `std::thread` are unaffected. Running CPU-bound work from async code without blocking the scheduler needs a bridge that is deferred.
+- Threads: a task and its scheduler belong to one thread, and a suspended function always resumes on the thread that started it. A task may therefore hold a value that is not transfer-capable across an `await`, and two tasks on one scheduler may share a reference to a value that is not share-capable. `std::parallel_invoke` and `std::thread` are unaffected. A long computation or a blocking call between two `await` expressions stalls every task on that scheduler, so a way to hand such work to a thread and await its result is required; its design is question 14.
 - Mutex guards: holding a `std::mutex` guard across an `await` is rejected in the first version, since the lock would be held while unrelated tasks run, and another task on the same thread that tried to take it would block the scheduler it needs in order to be released.
 - `constexpr`: an async function is not usable in a constant context.
 - `unsafe` and raw pointers: a raw pointer held across an `await` keeps its existing unsafe obligations. The frame's fixed address makes a pointer to a frame local valid for the local's lifetime.
@@ -238,7 +238,7 @@ Invariants the design must hold:
 - Two tasks never hold conflicting loans on one place while both are live. This is the ordinary rule for two carriers; single-threaded interleaving does not weaken it, because both tasks may run between any two `await` points of their owner.
 - Every local in a frame is destroyed exactly once, whether the function returns, propagates a residual, or is cancelled at any suspend point.
 - A task's result is read at most once.
-- No data race is introduced: a task does not cross threads in the first version.
+- No data race is introduced: a task does not cross threads.
 
 Proof and test obligations:
 
@@ -270,6 +270,7 @@ Acceptance needs at least: a many-connection echo or HTTP server compared agains
 - **Lazy start (Rust).** Nothing runs until awaited. A task that has not started can be moved freely and dropped at no cost, which makes early exit trivial and lets every task, stored or not, live in its parent without allocation. Rust's choice follows from wanting allocation-free futures with no built-in scheduler; it is also what requires `Pin` and what makes cancellation by drop the default. It makes `auto a = f(); auto b = g();` sequential, which surprises anyone arriving from JavaScript and forces a combinator for the common concurrent case. Not chosen; see the decision record. Lazy start is the only model that guarantees async code on a target with no allocator, which is not a stated goal.
 - **Stackful tasks (Go, Java virtual threads).** Every function can suspend, so there is no `async` marker and no split between sync and async APIs. The costs are a stack per task, a runtime that switches stacks, harder C interop, and no visible mark where interleaving can happen. It would make borrow reasoning across suspension implicit everywhere rather than explicit at `await`.
 - **LLVM coroutine intrinsics for the transform.** Less compiler code. It moves frame layout and suspend semantics out of verified MIR and into a backend, which contradicts the directional phase rule and would hide the frame from GTI's borrow and cleanup verification.
+- **A multi-threaded, work-stealing default scheduler (Rust's Tokio, Go).** A task may resume on any thread, so idle threads take work from busy ones and uneven or CPU-mixed load is balanced without user effort. The price is that everything a task holds across an `await` must be transfer-capable, shared state needs locks or atomics again, and the guarantee that nothing interleaves between two `await` expressions is lost. Not chosen; see the decision record.
 - **A user-selectable executor (Rust).** More flexible. It splits the ecosystem by runtime and puts a choice in front of every new user. One scheduler in `std` is the simpler default; a replaceable scheduler can be considered once the contract is proven.
 - **Garbage-collected or reference-counted tasks (JavaScript, Swift).** Removes the single-owner rule and permits floating tasks. It needs shared ownership of every frame and gives up scoped borrowing.
 
@@ -280,7 +281,7 @@ The tradeoff in the proposed design: the owner accepts function colouring and a 
 Core questions to settle before acceptance:
 
 1. **Eager or lazy start.** Resolved on 2026-12-05: eager. See the decision record. The consequences that remain open are question 4, since a started child must be cleaned up on early exit, and question 6, since a stored task needs a stable frame address from the call onward.
-2. **Scheduler threading.** The draft proposes one thread per scheduler and tasks that cannot cross threads. That removes transfer and share bounds from async code. Is single-threaded acceptable as the only first-version model, with one scheduler per thread as the scaling story?
+2. **Scheduler threading.** Resolved on 2026-12-05: single-threaded, and a task never moves threads. See the decision record. What remains open is question 14, and how a program starts and coordinates one scheduler per thread.
 3. **How cancellation is observed.** Either the cancelled task's frame is cleaned up at its current `await` and no value is produced, or the `await` yields a cancellation residual. The first needs no error plumbing but adds a hidden exit at every `await`. The second keeps every exit visible but requires each async function's return type to carry cancellation, or a wrapper type that does.
 4. **Cleanup of child tasks on early exit.** The draft cancels them and suspends the parent until they finish. The alternative is to reject `return` and `?` while an owned task is unfinished, which is stricter and has no implicit suspension. Which is acceptable?
 5. **Function colouring and the standard library.** Blocking `std.tcp`, `std.http` and `std.process` exist. Options are async twins beside them (for example under `std::async`), async-only I/O with `run` for synchronous callers, or one API generic over the mode. The draft assumes twins and does not design them.
@@ -295,7 +296,7 @@ Secondary questions:
 11. Is `async int main()` accepted, and what starts and stops its scheduler?
 12. Async lambdas: which capture forms are allowed, given the callable-ownership plan's open items?
 13. Combinators: the shapes of "all", "first to finish" and timeouts. "First to finish" depends on the cancellation answer.
-14. How async code runs blocking or CPU-bound work without stalling the scheduler.
+14. How async code runs blocking or CPU-bound work without stalling the scheduler. The single-threaded decision makes this a requirement for the first usable version, not an optional extra.
 15. Whether `async` and `await` are reserved one release ahead of the feature.
 16. Debugger and panic-report presentation of a chain of suspended tasks.
 17. Whether a guard held across `await` is rejected by a general rule (a type property) rather than a rule about mutexes, in line with the principle that a language rule is not a library exception.
@@ -332,6 +333,7 @@ No design decision yet.
 
 - 2026-12-05: the owner stated a preference for the proposed surface syntax, `async` on the declaration and prefix `await` composing with prefix `?`, and asked for this draft. This records a direction for the draft, not acceptance of the RFC or of any semantic rule in it.
 - 2026-12-05: the owner chose eager start (unresolved question 1). A call to an async function runs until its first real suspension and then returns its task, so two unawaited calls run concurrently. Rationale: it is the behaviour the JavaScript-style syntax leads a reader to expect; GTI's non-moving, compiler-owned frames already avoid `Pin`, which removes the main benefit lazy start has in Rust; and no combinator is needed for the common concurrent case. Accepted costs: loans and side effects begin at the call rather than at the `await`, a started child task must be cancelled and cleaned up on early exit, and a stored task that the compiler cannot place in its owner's frame costs one allocation. This decides question 1 only; the RFC remains a draft.
+- 2026-12-05: the owner chose a single-threaded scheduler (unresolved question 2), with the rule that a task never moves to another thread stated as permanent. Rationale: it removes transfer and share requirements from everything held across an `await`, which is the main source of difficulty in Rust's model; it preserves the JavaScript guarantee that nothing else runs between two `await` expressions; and one scheduler per thread is sufficient for I/O-bound servers. Accepted costs: no balancing of work between threads, one slow or blocking task stalls its whole scheduler, and the choice is hard to reverse once code depends on it. Condition: a later multi-threaded facility must be a separate, explicit operation that requires transfer-capable tasks, and must not change the behaviour of a plain task. This decides question 2 only; the RFC remains a draft.
 
 ## References
 
