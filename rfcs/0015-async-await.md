@@ -26,7 +26,7 @@ async expected<Page, http_errc> fetch_page(std::string_view url) {
 
 The syntax follows JavaScript. The semantics keep the parts of JavaScript's model that survive compilation without a garbage collector: a call starts running at once, one scheduler ships with the language, and control changes hands only at `await`. They drop the parts that depend on a collector. A task has one owner and cannot be left running unobserved.
 
-The syntax above is the owner's chosen direction. Most of the semantics are recommendations with open questions, listed in [Unresolved questions](#unresolved-questions). Nothing here is implemented.
+The syntax above and eager start are the owner's chosen direction. Most of the remaining semantics are recommendations with open questions, listed in [Unresolved questions](#unresolved-questions). Nothing here is implemented.
 
 ## Motivation and goals
 
@@ -168,7 +168,8 @@ The rules are stated for any user-defined type. No rule names a standard-library
 
 ### Evaluation order and start
 
-- A call to an async function evaluates its arguments as an ordinary call does, creates the frame, and runs the body on the caller's stack until the body suspends or finishes. It then yields the task to the caller.
+- A call to an async function evaluates its arguments as an ordinary call does, creates the frame, and runs the body on the caller's stack until the body suspends or finishes. It then yields the task to the caller. This is eager start, chosen by the owner on 2026-12-05.
+- `await f(args)`, where the operand is directly a call to an async function, creates no task value. The callee's frame is part of the caller's frame, or is otherwise placed without a separate allocation, and the call suspends the caller whenever the callee suspends. The cost of a task object applies only when a program stores one. This guarantee is part of the draft's proposal and is not yet decided; recursion and calls across a compiled-library boundary are the cases that may need an exception, under question 6.
 - A task that finished before the caller awaited it holds its result. Awaiting it does not suspend.
 - `await` evaluates its operand once. If the operand is complete, evaluation continues without suspending. Otherwise the current function suspends and control returns to whoever resumed it, in the end the scheduler.
 - A suspended function resumes on the same thread, at the `await`, when its operand completes.
@@ -266,7 +267,7 @@ Acceptance needs at least: a many-connection echo or HTTP server compared agains
 - **Keep the current state.** Servers use threads or hand-written state machines. This costs nothing in the compiler and keeps the language smaller. It leaves the three standard-library omissions open and makes many-connection code the hardest code to write in GTI.
 - **Postfix `.await` (Rust).** It chains better than a prefix operator. GTI's `?` is already prefix, so a prefix `await` composes with it directly, and the prefix form is the one the owner asked for.
 - **C++ spelling, `co_await`.** It matches the language GTI's syntax resembles, but brings an expectation of the C++ promise-type customization model, which this proposal deliberately avoids.
-- **Lazy start (Rust).** Nothing runs until awaited. It makes cancellation before start free and frame embedding simple. It also makes `auto a = f(); auto b = g();` sequential, which surprises anyone arriving from JavaScript and forces a combinator for the common concurrent case.
+- **Lazy start (Rust).** Nothing runs until awaited. A task that has not started can be moved freely and dropped at no cost, which makes early exit trivial and lets every task, stored or not, live in its parent without allocation. Rust's choice follows from wanting allocation-free futures with no built-in scheduler; it is also what requires `Pin` and what makes cancellation by drop the default. It makes `auto a = f(); auto b = g();` sequential, which surprises anyone arriving from JavaScript and forces a combinator for the common concurrent case. Not chosen; see the decision record. Lazy start is the only model that guarantees async code on a target with no allocator, which is not a stated goal.
 - **Stackful tasks (Go, Java virtual threads).** Every function can suspend, so there is no `async` marker and no split between sync and async APIs. The costs are a stack per task, a runtime that switches stacks, harder C interop, and no visible mark where interleaving can happen. It would make borrow reasoning across suspension implicit everywhere rather than explicit at `await`.
 - **LLVM coroutine intrinsics for the transform.** Less compiler code. It moves frame layout and suspend semantics out of verified MIR and into a backend, which contradicts the directional phase rule and would hide the frame from GTI's borrow and cleanup verification.
 - **A user-selectable executor (Rust).** More flexible. It splits the ecosystem by runtime and puts a choice in front of every new user. One scheduler in `std` is the simpler default; a replaceable scheduler can be considered once the contract is proven.
@@ -278,7 +279,7 @@ The tradeoff in the proposed design: the owner accepts function colouring and a 
 
 Core questions to settle before acceptance:
 
-1. **Eager or lazy start.** The draft proposes eager, for the JavaScript reading of `auto a = f(); auto b = g();`. Eager start means a task can do work, and take loans, before it is ever awaited, and it complicates frame elision. Is that the wanted default?
+1. **Eager or lazy start.** Resolved on 2026-12-05: eager. See the decision record. The consequences that remain open are question 4, since a started child must be cleaned up on early exit, and question 6, since a stored task needs a stable frame address from the call onward.
 2. **Scheduler threading.** The draft proposes one thread per scheduler and tasks that cannot cross threads. That removes transfer and share bounds from async code. Is single-threaded acceptable as the only first-version model, with one scheduler per thread as the scaling story?
 3. **How cancellation is observed.** Either the cancelled task's frame is cleaned up at its current `await` and no value is produced, or the `await` yields a cancellation residual. The first needs no error plumbing but adds a hidden exit at every `await`. The second keeps every exit visible but requires each async function's return type to carry cancellation, or a wrapper type that does.
 4. **Cleanup of child tasks on early exit.** The draft cancels them and suspends the parent until they finish. The alternative is to reject `return` and `?` while an owned task is unfinished, which is stricter and has no implicit suspension. Which is acceptable?
@@ -330,6 +331,7 @@ Compiler and release validation follow the implementation repository's current p
 No design decision yet.
 
 - 2026-12-05: the owner stated a preference for the proposed surface syntax, `async` on the declaration and prefix `await` composing with prefix `?`, and asked for this draft. This records a direction for the draft, not acceptance of the RFC or of any semantic rule in it.
+- 2026-12-05: the owner chose eager start (unresolved question 1). A call to an async function runs until its first real suspension and then returns its task, so two unawaited calls run concurrently. Rationale: it is the behaviour the JavaScript-style syntax leads a reader to expect; GTI's non-moving, compiler-owned frames already avoid `Pin`, which removes the main benefit lazy start has in Rust; and no combinator is needed for the common concurrent case. Accepted costs: loans and side effects begin at the call rather than at the `await`, a started child task must be cancelled and cleaned up on early exit, and a stored task that the compiler cannot place in its owner's frame costs one allocation. This decides question 1 only; the RFC remains a draft.
 
 ## References
 
