@@ -329,7 +329,7 @@ Compiler and release validation follow the implementation repository's current p
 
 ## Decision record
 
-No design decision yet.
+The RFC as a whole has no decision yet. The entries below record the owner's decisions on individual questions.
 
 - 2026-12-05: the owner stated a preference for the proposed surface syntax, `async` on the declaration and prefix `await` composing with prefix `?`, and asked for this draft. This records a direction for the draft, not acceptance of the RFC or of any semantic rule in it.
 - 2026-12-05: the owner chose eager start (unresolved question 1). A call to an async function runs until its first real suspension and then returns its task, so two unawaited calls run concurrently. Rationale: it is the behaviour the JavaScript-style syntax leads a reader to expect; GTI's non-moving, compiler-owned frames already avoid `Pin`, which removes the main benefit lazy start has in Rust; and no combinator is needed for the common concurrent case. Accepted costs: loans and side effects begin at the call rather than at the `await`, a started child task must be cancelled and cleaned up on early exit, and a stored task that the compiler cannot place in its owner's frame costs one allocation. This decides question 1 only; the RFC remains a draft.
