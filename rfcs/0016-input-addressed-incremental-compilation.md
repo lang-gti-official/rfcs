@@ -2,14 +2,14 @@
 
 | Field | Value |
 | --- | --- |
-| Status | draft |
+| Status | accepted |
 | Authors | @gti-language-official (with Claude) |
 | Created | 2026-12-06 |
 | Updated | 2026-12-06 |
 | Area | compiler |
 | Proposal | https://github.com/lang-gti-official/rfcs/pull/17 |
-| Decision | pending |
-| Implementation | none |
+| Decision | https://github.com/lang-gti-official/rfcs/pull/17#issuecomment-7458882344 |
+| Implementation | https://github.com/lang-gti-official/gti/pull/837 |
 | Supersedes | none |
 | Superseded by | none |
 
@@ -17,7 +17,7 @@
 
 After an edit, the compiler should do work in proportion to what the edit can affect, not to the size of the program. This proposal replaces the current reuse layers, which are keyed on the output of a stage and therefore run that stage first, with one mechanism keyed on a function's inputs. Each function and each generic instance gets a persisted record. If the record's inputs are unchanged, the compiler does not parse, check or lower that body. A body that is re-checked compares its new inferred summary with the old one, and its callers are left alone when the summary is unchanged.
 
-This is a draft and not an implementation claim. The measuring tool it relies on is implemented in [gti#837](https://github.com/lang-gti-official/gti/pull/837).
+This is an accepted design and not an implementation claim. The measuring tool it relies on is implemented in [gti#837](https://github.com/lang-gti-official/gti/pull/837).
 
 ## Motivation and goals
 
@@ -205,7 +205,7 @@ The tradeoff accepted here is a coarse first invalidation rule (a signature edit
 
 - The complete list of body-derived facts that callers read. Slice 2 produces it.
 - The complete list of program-wide steps. Slice 7 produces it.
-- Whether lambdas have records of their own or belong to their enclosing function's record. This draft assumes the latter.
+- Whether lambdas have records of their own or belong to their enclosing function's record. This design assumes the latter.
 - Partition size. One per source unit is simple; a large file makes each edit in it expensive until MIR is stored.
 - How compile-time evaluation inputs are recorded for macros that inspect syntax, and how this joins the staged-program caches from gti#826.
 - Whether warnings from dependency bodies are replayed or dropped in consumers.
@@ -235,7 +235,9 @@ Each slice has a count target on `tests/project/rebuild_work_counts`, whose boun
 
 ## Decision record
 
-2026-12-06. The project owner delegated the choice of frontend reuse strategy to this proposal's author during the session that produced the measurements, asking for whichever strategy leads to the fastest compile times. The author's choice is the design in this document: reuse keyed on inputs with per-function records and summary cutoff, in place of further output-keyed receipts and shape-specific fast paths. That answers the open question recorded in gti#787. It directs implementation work. It is not acceptance of this RFC, whose status stays `draft` until the owner records a decision on the proposal PR.
+2026-12-06. The project owner delegated the choice of frontend reuse strategy to this proposal's author during the session that produced the measurements, asking for whichever strategy leads to the fastest compile times. The author's choice is the design in this document: reuse keyed on inputs with per-function records and summary cutoff, in place of further output-keyed receipts and shape-specific fast paths. That answers the open question recorded in gti#787. At that point the document stayed `draft`.
+
+2026-12-06, accepted. The project owner accepted this RFC in the same session, after the draft was published, and the [decision comment](https://github.com/lang-gti-official/rfcs/pull/17#issuecomment-7458882344) on the proposal PR records it. The accepted scope is the design as written at e784ffa. The reason is the one given for the delegation: the owner wants the strategy expected to give the shortest rebuilds after an edit. Two conditions apply. The questions under "Unresolved questions" stay open and are settled in the slices named for them. A material change to the semantic rules needs renewed approval or a replacement RFC. Acceptance authorizes the design and the implementation order. Only slice 1 has an implementation PR, gti#837, which had not merged when this was recorded.
 
 ## References
 
