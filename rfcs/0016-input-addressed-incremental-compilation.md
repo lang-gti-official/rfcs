@@ -78,7 +78,7 @@ Nothing changes in the language or in a project's files. A user sees the same co
 `gti build --verbose` already ends with a work line in gti#837:
 
 ```text
-gti: work: analysed 518 function bodies (284 generic instance analyses); lowered 151 functions to HIR; lowered 1142 MIR bodies in 13 program passes; checked 1055 MIR bodies; emitted 173 LLVM functions
+gti: work: analysed 518 function bodies (284 generic instance analyses); lowered 151 functions to HIR; lowered 1142 MIR bodies in 13 program passes; checked 904 MIR bodies; emitted 173 LLVM functions
 ```
 
 Under this proposal the same edit would report counts near the size of the edited file's partition, which has four members. The example below is the intended result for that fixture, not a measurement:
