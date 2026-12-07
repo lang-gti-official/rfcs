@@ -5,7 +5,7 @@
 | Status | draft |
 | Authors | @gti-language-official (with Claude) |
 | Created | 2026-12-05 |
-| Updated | 2026-12-05 |
+| Updated | 2026-12-07 |
 | Area | language |
 | Proposal | https://github.com/lang-gti-official/rfcs/pull/16 |
 | Decision | pending |
@@ -388,6 +388,7 @@ The RFC as a whole has no decision yet. The entries below record the owner's dec
 - 2026-12-05: the owner chose cancel-and-wait on `?` exit (unresolved question 4). When `?` propagates out of a scope that owns unfinished tasks, they are all asked to cancel, the function waits for them to return, their results are discarded, locals are destroyed, and the residual is then delivered. Any other exit with an unfinished owned task is a compile-time error. Rationale: the alternative of rejecting such exits makes the concurrent pattern that eager start exists for fail to compile; limiting the implicit behaviour to `?` keeps a forgotten `await` an error on deliberate exits. Accepted costs: one suspension that is not written as `await`, occurring after the function's own statements have finished; the propagated error is delayed until the slowest child returns, without bound if a child ignores cancellation; and a child's own result, including an error, is discarded on this path. This decides question 4; the RFC remains a draft.
 
 - 2026-12-06: during implementation of slice 3 (cancellation and task groups) the owner accepted six recommendations. (1) Task-group members must not borrow; the rule that an argument carries no borrow stays private to the standard library until region parameters (RFC 0004). (2) Cancellation is spelled `std::async::cancel(std::move(t))`, a function that returns the task to be awaited, because an existing rule rejects a consuming method that returns a borrowing value; a member form is left to a later general language extension. (3) The `std::awaitable` concept moves from the prelude to the async library, gaining a cancellation operation and the waker on resume, because forwarding a request to a timer must reach the scheduler. (4) Whether cancellation was requested is asked through an await that never suspends, needing no compiler support. (5) `all`, `race` and `timeout` take two tasks with non-`void` results; any number of tasks goes through a task group. (6) The implicit wait on a `?` exit covers tasks and task groups held directly in local bindings; any other unfinished task at a `?` exit remains a compile-time error. These settle details of questions 4, 7, 10 and 13; the RFC remains a draft.
+- 2026-12-07: the owner chose that calling a moved lambda which owns an unfinished task (`std::move(f)()`) is the same compile-time error as destroying any other owner of one. A lambda body cannot move its captures out, so the call only uses the lambda, and the task would be destroyed when the call ends. Rationale: tasks start eagerly and cannot be detached, so silently discarding one inside a lambda would be the only path that drops a running task; Rust allows the equivalent only because it lets any unpolled future be dropped. A later facility that lets a single-use lambda move its captures out would make such a call legal when the body passes the task on or awaits it. This settles a detail of question 4; the RFC remains a draft.
 
 ## References
 
