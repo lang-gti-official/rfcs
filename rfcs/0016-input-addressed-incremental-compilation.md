@@ -69,7 +69,7 @@ The fast path matters as evidence. gti#831 reports 1.21 s for a Notes rebuild wh
 - A compiler daemon. The records proposed here are what a daemon would hold in memory, so one can be added later.
 - Release-profile optimization across functions. This proposal targets the dev profile. Optimizing profiles keep their current whole-program behaviour until cross-function inlining inputs are recorded.
 - The language server. It keeps its own in-process reuse and may adopt records later.
-- Faster cold builds, apart from the single-pass MIR lowering in slice 3.
+- Faster cold builds, apart from the single-pass MIR lowering in slice 3 and package records reused across applications in slice 5. Cold-build throughput is tracked in the gti performance plan (`docs/plans/performance-tooling.md`).
 
 ## Guide-level design
 
@@ -158,7 +158,7 @@ Building a package writes the same records and partitions for the package's own 
 
 ### Program-wide steps
 
-Some steps read the whole program today. Each must either become a per-function check that reads callee summaries, become a check over records that touches no body, or move to validation mode when it re-proves what records establish. The known ones are the lowering rounds and `verifyMirProgram` in `mir_lowering.cpp`, `deriveMirDefinedFailureEffects`, `closeConcreteProgramEffects` and program initialization in semantics, lowered-program verification, and LLVM admission inventory. Slice 7 starts with a complete inventory, because this list comes from one profile.
+Some steps read the whole program today. Each must either become a per-function check that reads callee summaries, become a check over records that touches no body, or move to validation mode when it re-proves what records establish. The known ones are the lowering rounds and `verifyMirProgram` in `mir_lowering.cpp`, `deriveMirDefinedFailureEffects`, `closeConcreteProgramEffects` and program initialization in semantics, lowered-program verification, and LLVM admission inventory. `closeConcreteProgramEffects` belongs to slice 6, not slice 7: it analyses every reachable concrete instance from its body on every build, so application records cannot lower the counts while it runs. Slice 7 starts with a complete inventory of the rest, because this list comes from one profile.
 
 ### Validation mode
 
@@ -219,9 +219,23 @@ Each slice has a count target on `tests/project/rebuild_work_counts`, whose boun
 3. **Callee-first MIR lowering.** Lower in call-graph order so each function is lowered once with final summaries, iterating only inside a recursive group. Target: one program pass for a program without recursion, and MIR bodies lowered close to the number of bodies.
 4. **Stable identities** for every function, class and instance kind, with symbols derived from them. Target: identities equal across processes and after moving the checkout.
 5. **Dependencies by identity.** Package builds write records. Consumers install summaries and link objects without analysing package bodies or package-made instances. Remove IR-hash binding. Target: after an application edit, no function body from `shelf` or the standard library is analysed unless the application instantiates it with a type the package never used.
-6. **Application records.** Records for the application's functions and instances with unit-level invalidation and summary cutoff; partitions keyed on records. Target: the fixture edit analyses and emits only the members of `report.gti`'s partition, with zero generic instance analyses.
+6. **Application records.** Records for the application's functions and instances with unit-level invalidation and summary cutoff; partitions keyed on records. The program-effect sweep (`closeConcreteProgramEffects`) reads recorded effect summaries for unchanged instances instead of analysing them. Target: the fixture edit analyses and emits only the members of `report.gti`'s partition, with zero generic instance analyses.
 7. **Program-wide steps.** Inventory them and move each to summaries, records or validation mode. Target: the Notes one-body edit meets the time estimate above.
 8. **Validation mode and randomized edit testing.**
+
+#### Order after the Notes instance audit (2026-12-07)
+
+A breakdown of the Notes edit's 5,560 generic instance analyses changes which slice pays off first for a framework-style application. Glazier's library modules are in the same package as Notes, so the compiler treats them as application code.
+
+| Instances by their types | Analyses | Distinct |
+| --- | ---: | ---: |
+| Standard-library types only | 1,446 | 774 |
+| Types of the Glazier package or its dependencies | 3,837 | 1,921 |
+| Notes's own types | 277 | 134 |
+
+2,922 of the analyses came from the program-effect sweep and 2,419 from HIR. gti#845 removed most of the HIR repeats within one build. Slice 5 can remove at most the first row for such an application, so slice 6, with the sweep, is where its edit work goes away. Slices 5 and 6 may proceed in parallel; for single-package applications slice 6 comes first. An application that consumes the framework as a compiled package (a separate `lib.gti` package) moves the second row into slice 5's reach; measuring both layouts tells the two slices apart.
+
+The edit also gave 14,318 MIR bodies to the verifier for 6,650 lowered bodies. If the second check re-proves bodies already verified in the same build, it moves to validation mode with slice 7's inventory ahead of the rest of that slice.
 9. **Refinements**, each on its own evidence: stored MIR for per-function partitions, recorded lookups in place of unit-level invalidation, persisted per-unit catalogs, and optimizing profiles.
 
 ## Validation and release criteria
