@@ -2,14 +2,14 @@
 
 | Field | Value |
 | --- | --- |
-| Status | draft |
+| Status | accepted |
 | Authors | @gti-language-official (with Claude) |
 | Created | 2026-12-05 |
-| Updated | 2026-12-08 |
+| Updated | 2026-12-09 |
 | Area | language |
 | Proposal | https://github.com/lang-gti-official/rfcs/pull/16 |
-| Decision | pending |
-| Implementation | none |
+| Decision | https://github.com/lang-gti-official/rfcs/pull/16#issuecomment-7541415276 |
+| Implementation | https://github.com/lang-gti-official/gti/pull/820 |
 | Supersedes | none |
 | Superseded by | none |
 
@@ -301,9 +301,9 @@ The tradeoff in the proposed design: the owner accepts function colouring and a 
 
 ## Unresolved questions
 
-Questions 1 to 4 are resolved by the owner. Every other question carries the draft's recommendation, which is not a decision.
+All questions are resolved. The owner decided questions 1 to 4, 6, 11, 12, 16 and 17 individually, and on 2026-12-09 adopted the recommendations below for the rest. The section keeps the questions as they were asked.
 
-Core questions to settle before acceptance:
+Core questions:
 
 1. **Eager or lazy start.** Resolved on 2026-12-05: eager. See the decision record. The consequences that remain open are question 4, since a started child must be cleaned up on early exit, and question 6, since a stored task needs a stable frame address from the call onward.
 2. **Scheduler threading.** Resolved on 2026-12-05: single-threaded, and a task never moves threads. See the decision record. How a program runs one scheduler per thread was open and was decided on 2026-12-08: two library modules, nothing new in the language. `std.async.channel` carries transfer-capable values from any thread to an awaiting task. `std.async.pool` starts worker threads, each running its own scheduler, and gives each job to the worker with the fewest; the job and its argument must be transfer-capable, and the task the job makes stays on its worker. One thread accepts connections and passes them to the pool. How several threads accept on one listening address is a `std.tcp` matter for a separate proposal.
@@ -355,7 +355,7 @@ Deliberately deferred: generators, async iteration, async destructors, async con
 
 ## Implementation plan
 
-Slices 1 to 5 are implemented on the compiler repository's draft branch (`codex/async-await`, draft PR #820), not merged. Slice 6 is planned. Order and dependencies:
+Slices 0 to 6 and the later slices 7 to 9 (threads, callables, results that borrow) are implemented in the compiler repository's PR #820, which was submitted for integration on 2026-12-09. Order and dependencies:
 
 1. **Frames without I/O.** Keywords, parsing, semantic rules, the MIR suspend terminator, the frame transform, `std::task`, `std::async::run`, and a yield point for tests. Proves the transform, cleanup and borrow rules on user-defined code with a deterministic scheduler. Depends on answers to questions 1, 4, 6, 8, 9 and 10.
 2. **Timers.** A sleep awaitable and the scheduler's timer queue. First real suspension source.
@@ -384,7 +384,7 @@ Compiler and release validation follow the implementation repository's current p
 
 ## Decision record
 
-The RFC as a whole has no decision yet. The entries below record the owner's decisions on individual questions.
+The owner accepted the RFC on 2026-12-09. The entries below record that and the earlier decisions on individual questions.
 
 - 2026-12-05: the owner stated a preference for the proposed surface syntax, `async` on the declaration and prefix `await` composing with prefix `?`, and asked for this draft. This records a direction for the draft, not acceptance of the RFC or of any semantic rule in it.
 - 2026-12-05: the owner chose eager start (unresolved question 1). A call to an async function runs until its first real suspension and then returns its task, so two unawaited calls run concurrently. Rationale: it is the behaviour the JavaScript-style syntax leads a reader to expect; GTI's non-moving, compiler-owned frames already avoid `Pin`, which removes the main benefit lazy start has in Rust; and no combinator is needed for the common concurrent case. Accepted costs: loans and side effects begin at the call rather than at the `await`, a started child task must be cancelled and cleaned up on early exit, and a stored task that the compiler cannot place in its owner's frame costs one allocation. This decides question 1 only; the RFC remains a draft.
@@ -398,6 +398,8 @@ The RFC as a whole has no decision yet. The entries below record the owner's dec
 - 2026-12-08: the owner chose to add an async channel and, on top of it, a pool of scheduler threads (the rest of question 2). Both are library modules. A plain task's behaviour is unchanged, and using several threads is always an explicit call on a pool or channel, as the 2026-12-05 record requires. Cost: a job cannot move to another worker once it has started, so a worker whose jobs turn out heavier than the others' stays busier. The RFC remains a draft.
 - 2026-12-08: the owner chose to lift six limits of async callables and tasks that Rust does not have. (1) A lambda that owns its captures may change them and move them out, and an async lambda called through `std::move(f)()` starts a task that owns the closure. This supplies the facility that the 2026-12-07 record on moved lambdas left for later; a call that only uses a captured task and drops it unfinished is still an error. (2) An async function can be used as a value. (3) A type-erased callable may hold anything whose call returns a task, and a generic function may keep such a task; the task then borrows the callable, because the signature does not say whether it needs it. (4) A synchronous function may return a task, which borrows only the inputs its body ties it to, so a method can start a task that does not hold its object. (5) A polymorphic callable's result may be a task. (6) A lambda may capture an expression. The first and last are general lambda features. Text that a task is given counts as a borrow of the text's owner. The RFC remains a draft.
 - 2026-12-08: the owner confirmed that an async function may return a reference, text, or a class that holds a borrow. The awaited result keeps borrowed everything its task borrowed until the result's last use, and a function cannot return a borrow of what it owns. Library operations that keep a task's result, such as a task group, still take owned results only. The RFC remains a draft.
+
+- 2026-12-09: the owner accepted the RFC ([decision](https://github.com/lang-gti-official/rfcs/pull/16#issuecomment-7541415276)). The recommendations for questions 5, 7, 8, 9, 10, 13, 14 and 15 became decisions, beside the earlier decisions on the other questions, and the implementation in the compiler repository's PR #820 was submitted for integration.
 
 ## References
 
