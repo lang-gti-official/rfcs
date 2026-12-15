@@ -40,7 +40,7 @@ A library such as Glazier has a parser in ordinary GTI code. Editing a
 class list changes what the parser should read. Ideally the compiler can
 load the parser it already built and run it on that new input.
 
-The [phase-one experiment][prototype] demonstrates native control flow.
+The [earlier ORC experiment][prototype] demonstrates native control flow.
 Its [emitter][jit] creates a fresh LLVM ORC JIT for each execution and
 binds live MIR descriptors and evaluator functions into the generated
 code. Even a branch asks the evaluator which successor to take. On a
@@ -415,19 +415,168 @@ before recommending a new default.
 
 ## Implementation plan
 
-| Phase | Work | Evidence needed to proceed |
-| --- | --- | --- |
-| 2A — Extract | Capture the verified entry, closure, costs and dependencies as an internal unit. Retain the interpreter as its first consumer. | The two-file example needs no manifest changes. Cover private helpers, recursion, pending bodies, unreachable paths and changed implementations. |
-| 2B — Compile | Extend production admission and body emission. Generate a private position-independent object and link a host library. | Execute a scalar helper in a controlled host with different inputs and zero module storage. Inspect checked IR for direct calls or inlining and no per-instruction evaluator dispatch. Prove the application gate still rejects procedural operations. |
-| 2C — Execute | Add the worker, syntax interface, checked storage, budgets, tracked observations and diagnostic transport. | Run the complete two-file example and a real parser through the library with interpretation disabled. Compare execution, errors, cleanup, charge order, cancellation and worker failure. |
-| 2D — Reuse | Add bounded resident reuse, then authenticated persistent storage and producer lookup. | Demonstrate one compilation per resident identity, zero recompilations on a valid persistent hit and zero executions on an expansion hit. Prove invalidation and concurrent publication. |
-| 3 — Validate and retire | Test installed CLI and editor tools, measure performance and remove the prototype after parity. | Satisfy the criteria below, remove ORC-specific linkage if unused elsewhere and record a separate default decision. |
+The phases below cover GTI's Rust-style host libraries. The earlier ORC
+experiment supplies a baseline. It does not count as an implementation
+phase of this proposal. Track progress and evidence in the GTI repository
+alongside [verified program reuse][reuse-pr], [tracked file input][files-pr]
+and the [compile-time roadmap][plan].
 
-Coordinate with [verified program reuse][reuse-pr], [tracked file
-input][files-pr] and the [compile-time roadmap][plan]. Implementation
-tracking belongs in GTI. This draft authorizes no compiler changes.
+Each phase builds on the preceding exit checks. Publish implementation
+checkpoints and keep the implementation PR in draft during development.
+If a later change invalidates an earlier result, repeat the affected
+checks. [Phase 8](#phase-8-acceptance-for-integration) is the decision
+to submit the complete implementation for integration.
+
+### Phase 1. Extract a verified host unit
+
+Have the existing staging path produce an immutable unit for a demanded
+macro. Include concrete helpers, constants, cleanup, source mappings,
+failure sites, charges and dependency evidence. Use the interpreter as
+the first consumer. Record the selected entry and closure so tests can
+distinguish identical producers from different invocations.
+
+**Exit when** the [two-file example](#guide-level-design) works without
+manifest changes and yields the same unit for different arguments.
+A private helper edit must change its identity. Cover generic instances,
+recursion, deferred definitions, cycles and untaken paths. Unused macros
+must cause no host compilation.
+
+### Phase 2. Emit a host library through production LLVM
+
+Add procedural admission and explicit host roots to the existing lowering
+pipeline. Use shared body, scalar and cleanup emission, a private calling
+convention and a restricted link plan. Start with a scalar helper whose
+argument varies at runtime so constant folding cannot hide the work.
+
+**Exit when** a controlled host loads the library and calls that helper
+with multiple inputs, including a checked failure. Prove it works without
+module storage, synthetic globals, an application entry or user exports.
+Inspect IR and execution traces for native scalar operations, direct calls
+or inlining, and zero per-instruction evaluator dispatch in the helper loop.
+The application profile must still reject procedural operations.
+
+### Phase 3. Run a complete macro through the worker
+
+Connect the host entry to a compiler-owned worker, a versioned service
+interface and the existing syntax arena. Carry fresh typed handles, spans,
+bindings, budgets and diagnostics across the boundary. Validate and seal
+the returned syntax before checking it in the caller. Enable forced AOT
+for this first end-to-end test with expansion replay disabled.
+
+**Exit when** the worker executes both calls in the example and the
+application returns 20. Changing `{7}` to `{8}` must produce 21. Replacing
+it with `{missing}` must report the caller's undefined name. Verify actual
+library entry, distinct request identities and zero interpreter or ORC
+fallbacks. Reject stale handles and malformed replies. Kill a worker
+during a request and confirm that no partial result is published.
+
+### Phase 4. Establish semantic and safety parity
+
+Extend the production profile across the interpreter-compatible operation
+set. Exercise raw source, syntax construction, nested calls, checked
+storage, allocation, moves, destruction, tracked reads and cancellation.
+Preserve the first failure and all logical charges through optimization.
+Keep the existing interpreter as the independent comparison engine.
+
+**Exit when** the language and resource cases in the
+[validation criteria](#validation-and-release-criteria) pass under forced
+AOT with replay disabled. Include the procedural corpus, an unrelated
+parser and representative Glazier macros. Check diagnostics, observations
+and cleanup against explicit expectations as well as the interpreter.
+An unexplained mismatch, skipped native entry or silent fallback blocks
+progress.
+
+### Phase 5. Reuse resident libraries
+
+Keep immutable libraries resident under a bounded policy. Coordinate
+concurrent requests for the same identity, isolate all per-call state
+and evict only inactive generations. Instrument compilations, loads,
+resident hits, executions and evictions separately.
+
+**Exit when** distinct inputs for one producer compile once while
+resident, even with concurrent callers. Every expansion miss must enter
+the correct library with fresh state. Repeat the Glazier workload with
+replay disabled and compare the compilation count with the independently
+recorded producer identities and evictions. A valid expansion hit must
+start no worker and execute no macro.
+
+### Phase 6. Reuse authenticated artifacts across builds
+
+Persist the verified producer proof and private host library. Validate
+both before loading, publish generations atomically and keep expansion
+observations separate. Exercise independent compiler processes, cold
+starts, concurrent writers and disabled caches.
+
+**Exit when** the following cases have observable, reproducible outcomes.
+Assume unchanged dependencies and available records except for the edit
+specified in each row.
+
+| Scenario | Required evidence |
+| --- | --- |
+| New process, changed tokens, complete producer proof | Load the existing library, execute with fresh input, no recompilation or redundant full staging |
+| Unchanged invocation and observations | Rebind and charge the expansion, zero host compilations, loads or executions |
+| Theme read during expansion changes | Rerun affected expansions with the same library |
+| Helper body or baked input changes | Reject the old producer and rebuild affected code |
+| Incompatible host, compiler or service ABI | Reject the incompatible artifact before loading |
+| Damaged or swapped library, interrupted publication | Never execute unverified bytes. Preserve any previous valid generation |
+| Persistent caching disabled | No persistent reads or writes. Repeated calls may still share resident code |
+
+### Phase 7. Validate the replacement and retire the JIT
+
+Collect the [paired performance evidence](#performance-and-resource-costs)
+and check installed CLI and editor behavior on both supported hosts.
+Compare with the pinned prototype before removing the specialized emitter.
+Once parity holds, remove its address-bound interface and any ORC linkage
+used solely by that path. Keep the interpreter available and selected by
+default.
+
+**Exit when** the final candidate passes the applicable validation matrix
+again without the prototype. Prove that forced AOT cannot reach the old
+JIT and that interpreter-only bootstrap still works. Document measured
+cold and warm costs, regressions, remaining limitations and the rollback
+path. Update compiler, driver, diagnostic and editor documentation.
+
+### Phase 8. Acceptance for integration
+
+Review the **complete Rust-style procedural macro implementation** at the
+exact GTI commit proposed for integration. This is a go/no-go decision
+on the implementation PR. Link the evidence for each item in that PR.
+
+- [ ] **Architecture.** Existing macro sources and manifests work unchanged.
+  Production LLVM emits the host libraries. The specialized JIT is retired,
+  and the application carries no macro-only entry or runtime dependency.
+- [ ] **Correctness.** The forced AOT corpus and Glazier checks prove native
+  entry with zero silent fallbacks. No outstanding discrepancy remains in
+  expansions, diagnostics, cleanup, safety, budgets or tracked dependencies.
+- [ ] **Reuse and isolation.** All resident and cross-process reuse checks
+  from phases 5 and 6 pass. Corruption, worker loss, cancellation and stale
+  editor generations cannot publish invalid results.
+- [ ] **Delivery.** Record the source and toolchain revisions, focused
+  validation commands and results, platform evidence, installed-tool checks
+  and documentation changes. Record the applicable system-level checks
+  with `verify` and identify the checks owned by integration CI.
+- [ ] **Performance.** Publish the paired measurements and explain any
+  regressions. Confirm the interpreter remains the default. Changing the
+  default requires the separate performance decision described above.
+
+**If any item fails or lacks evidence**, keep the implementation PR in
+draft, name the failed criterion and return to the responsible phase.
+Revalidate the corrected candidate before reconsidering submission.
+
+**When every item passes**, record acceptance for submission on the GTI
+implementation PR and use the [GTI integration workflow][integration] to
+submit the verified revision with `finish`. Record the PR, commit and
+handoff state. Required CI and merge-queue checks still
+govern landing. Submission does not mark this RFC accepted, change the
+default engine or certify a release.
 
 ## Validation and release criteria
+
+Use these checks throughout the phases and link the results from the
+[acceptance checklist](#phase-8-acceptance-for-integration). Run the
+focused checks required for submission under the GTI repository's policy.
+The merge queue validates the integration candidate and post-integration
+CI runs full validation.
 
 - Run every interpreter-compatible procedural fixture and representative
   Glazier `tw!`, `themed!`, `ui!`, `view!` and `eager_view!` invocations
@@ -456,14 +605,9 @@ tracking belongs in GTI. This draft authorizes no compiler changes.
   dependency or macro-only initialization. Update the architecture,
   driver, tooling and diagnostic documentation before rollout.
 
-Retire the specialized JIT only after the production profile covers the
-existing native workloads and the interpreter-compatible corpus with the
-same guarantees. Keep the interpreter available. Compiler validation and
-release decisions follow the GTI repository policy.
-
 ## Decision record
 
-Draft requested on 2026-12-15 following review of the phase-one experiment.
+Draft requested on 2026-12-15 following review of the ORC experiment.
 No design decision has been made. [RFC 0019][prior] remains a separate
 draft. This proposal makes the AOT route and JIT retirement explicit
 without changing that proposal's status.
@@ -491,6 +635,7 @@ without changing that proposal's status.
 [reuse-pr]: https://github.com/lang-gti-official/gti/pull/1059
 [files-pr]: https://github.com/lang-gti-official/gti/pull/1051
 [head]: https://github.com/lang-gti-official/gti/tree/a36fd4c66df443faa6148bae224d68497d16f689
+[integration]: https://github.com/lang-gti-official/gti/blob/a36fd4c66df443faa6148bae224d68497d16f689/docs/architecture/agent-workflow.md#integration-and-validation
 [plan]: https://github.com/lang-gti-official/gti/blob/a36fd4c66df443faa6148bae224d68497d16f689/docs/plans/implementation-sequence.md#l-const-01-remaining-bounded-compile-time-programming
 [adr16]: https://github.com/lang-gti-official/gti/blob/a36fd4c66df443faa6148bae224d68497d16f689/docs/decisions/016-single-lowered-backend-input.md
 [adr31]: https://github.com/lang-gti-official/gti/blob/a36fd4c66df443faa6148bae224d68497d16f689/docs/decisions/031-native-llvm-backend-foundation.md
