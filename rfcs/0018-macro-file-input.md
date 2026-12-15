@@ -16,7 +16,7 @@
 ## Summary
 
 Procedural macros may read files and list directories while they expand. The
-reads go through `std::syntax`, and every read is recorded. That includes the
+reads go through a new `std.macro` module, and every read is recorded. That includes the
 absence of a file and the full contents of a directory listing. The compiler,
 the incremental caches and the language server re-expand a macro exactly when
 something it observed changes. Paths are rooted in packages: the package that
@@ -124,18 +124,18 @@ All examples require this proposal unless they are marked otherwise.
 ```gti
 export module i18n;
 import std.syntax;
+import std.macro;
 
 // t!({"greeting"}) checks the key against the calling package's catalog.
 export #macro(proc) std::syntax::expr t(std::syntax::tokens input) {
     auto key = std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64);
-    auto here = std::syntax::caller_package();
-    auto catalog = std::syntax::read(here, "locales/en.json");
+    auto catalog = std::macro::caller().read("locales/en.json");
     if (!catalog.has_value()) {
         return std::syntax::fail(std::syntax::location(input, 0u64, std::syntax::size(input)),
                                  "t! needs locales/en.json in this package");
     }
-    // A library JSON reader looks the key up in std::syntax::contents(*catalog)
-    // and reports a missing key at the call, with a note at the catalog.
+    // A library JSON reader looks the key up in catalog->contents() and
+    // reports a missing key at the call, with a note at the catalog.
     return i18n_detail::lookup(*catalog, key);
 }
 ```
@@ -167,23 +167,23 @@ the macro, because absence was recorded.
 ```gti
 // In the tailwind package. view! calls the same loader for class attributes.
 export #macro(proc) std::syntax::expr tw(std::syntax::tokens input) {
-    auto theme = tailwind::load_theme(std::syntax::caller_package(), "theme.css");
+    auto theme = tailwind::load_theme(std::macro::caller(), "theme.css");
     if (!theme.has_value()) return theme.error();        // a located failure
     return tailwind::parse(input, theme.value());
 }
 
 // Library code, simplified. A failure is a std::syntax::fail result whose
 // span points into the CSS file.
-constexpr expected<tailwind::Theme, std::syntax::expr> load_theme(std::syntax::package root,
+constexpr expected<tailwind::Theme, std::syntax::expr> load_theme(std::macro::package root,
                                                                   std::string_view path) {
     mut tailwind::Theme theme = tailwind::Theme::defaults();
-    auto file = std::syntax::read(root, path);
+    auto file = root.read(path);
     if (!file.has_value()) return theme;                  // no file: plain Tailwind
     for (auto import : ?css::imports(*file)) {
         // "glazier-ui/theme.css" → the dependency named glazier-ui, path theme.css
-        auto target = std::syntax::dependency(root, import.package);
+        auto target = root.dependency(import.package);
         if (!target.has_value()) {
-            return unexpected(std::syntax::fail(std::syntax::file_span(*file, import.begin, import.end),
+            return unexpected(std::syntax::fail(file->span(import.begin, import.end),
                                                 "no dependency with this name"));
         }
         theme.merge(?load_theme(*target, import.path));
@@ -209,11 +209,11 @@ with no extra macro and no configuration. Some failure cases:
 ### Directory listings
 
 ```gti
-auto pages = std::syntax::list(std::syntax::caller_package(), "app");
+auto pages = std::macro::caller().list("app");
 if (pages.has_value()) {
-    for (mut uint64_t i = 0u64; i < std::syntax::entry_count(*pages); i++) {
-        if (std::syntax::entry_kind(*pages, i) == std::syntax::entry::directory) {
-            // recurse with list(…, "app/" + name)
+    for (mut uint64_t i = 0u64; i < pages->size(); i++) {
+        if (pages->kind(i) == std::macro::entry_kind::directory) {
+            // recurse with list("app/" + pages->name(i))
         }
     }
 }
@@ -229,46 +229,71 @@ is recorded.
 
 ### Availability
 
-The new functions are available only while a procedural macro expands: in its
-body and in constant helpers it calls. Like the existing syntax capabilities,
+The new API is available only while a procedural macro expands: in its body
+and in constant helpers it calls. Like the existing syntax capabilities, the
 `package`, `file` and `listing` handles are local to the request. They cannot
 be constructed, stored or used at run time, or by ordinary constant
 evaluation. Using them anywhere else is a located error.
 
-### Proposed API (`std.syntax`)
+### Proposed API (`std.macro`)
+
+`std.syntax` keeps what a macro *manipulates*: tokens, spans, parsing and
+diagnostics. The new `std.macro` module holds what a macro can *observe* about
+its surroundings. It is the natural home for later tracked inputs, such as
+environment variables or target facts. Rust's `proc_macro::tracked_path` and
+`tracked_env` make the same split. The two modules meet at spans: a file's
+`span` is a `std::syntax::span` that `std::syntax::fail` accepts.
 
 ```gti
-export @compiler_type("syntax_package") struct package {};
-export @compiler_type("syntax_file") struct file {};
-export @compiler_type("syntax_listing") struct listing {};
-export enum class entry { file, directory, other };
+export module macro;
+import std.syntax;
 
-export package caller_package();
-export package definition_package();
-export std::optional<package> dependency(package from, std::string_view name);
-export std::string_view package_name(package root);
+export namespace std::macro {
+    enum class entry_kind { file, directory, other };
 
-export std::optional<file> read(package root, std::string_view path);
-export std::string_view contents(file input);      // bytes, verbatim
-export std::string_view file_path(file input);     // package-relative, normalized
-export span file_span(file input, uint64_t begin, uint64_t end);
+    @compiler_type("macro_file") struct file {
+        std::string_view contents();                       // bytes, verbatim
+        std::string_view path();                           // package-relative, normalized
+        std::syntax::span span(uint64_t begin, uint64_t end);
+        file_reader reader();                              // a std::io::buffered_source
+    };
 
-export std::optional<listing> list(package root, std::string_view directory);
-export uint64_t entry_count(listing input);
-export std::string_view entry_name(listing input, uint64_t index);
-export entry entry_kind(listing input, uint64_t index);
+    @compiler_type("macro_listing") struct listing {
+        uint64_t size();
+        std::string_view name(uint64_t index);
+        entry_kind kind(uint64_t index);
+    };
+
+    @compiler_type("macro_package") struct package {
+        std::string_view name();
+        std::optional<package> dependency(std::string_view name);
+        std::optional<file> read(std::string_view path);
+        std::optional<listing> list(std::string_view directory);
+    };
+
+    package caller();
+    package definition();
+}
 ```
 
-Names and shapes follow the existing free-function style of `std.syntax`.
-Review may change the spelling; the rules below are the substance.
+`file::reader()` returns a constant-evaluable reader over the file's bytes
+that satisfies `std::io::reader` and `std::io::buffered_source`. A parser
+written against those concepts can then read a runtime file and a macro's file
+with the same code (see **Alternatives**).
+
+The handles use member functions. `std.syntax` uses free functions over opaque
+compiler types, but member functions read like the rest of GTI. If a
+compiler-provided type cannot declare members, the fallback is free functions
+with the same names in `std::macro`. Review may change any spelling; the rules
+below are the substance.
 
 ### Package roots
 
-- `caller_package()` is the package that owns the source unit containing the
+- `std::macro::caller()` is the package that owns the source unit containing the
   written invocation. If another macro generated the invocation, it is the
   package of the outermost written invocation.
-- `definition_package()` is the package that owns the macro's declaration.
-- `dependency(from, name)` resolves `name` as a key of `from`'s
+- `std::macro::definition()` is the package that owns the macro's declaration.
+- `from.dependency(name)` resolves `name` as a key of `from`'s
   `[dependencies]` table, so aliases work as written. The result is the exact
   locked revision the build uses: a registry archive, a path dependency's
   directory, or a pinned Git checkout. It returns empty when there is no such
@@ -283,24 +308,24 @@ Review may change the spelling; the rules below are the substance.
   the root (for `list`). Anything else is a located error at the call.
 - **Matching is case-exact on every platform.** On a case-insensitive file
   system, the compiler checks each component against the directory entry's
-  actual name. So `read(root, "Theme.css")` fails the same way on macOS and
+  actual name. So `root.read("Theme.css")` fails the same way on macOS and
   Linux.
 - **Symbolic links are followed, including to targets outside the package.**
   This is a deliberate difference from `embed_bytes`, which confines links.
   The observation records the content that was reached. The path the macro
   sees stays package-relative.
 
-### `read`
+### `package::read`
 
 - A regular file returns a handle to its bytes, verbatim. A UTF-8 view is a
-  library concern; `contents` may contain any byte.
+  library concern; `contents()` may contain any byte.
 - A missing entry, or a missing parent directory, returns empty and records
   the absence.
 - A directory, a special file, a broken link or an unreadable file is a
   located error at the call. The error is recorded too, so fixing the file
   re-runs the macro.
 
-### `list`
+### `package::list`
 
 - A directory returns its entries, excluding `.` and `..`. Hidden entries are
   included. Entries are sorted bytewise by name. A link reports the kind of
@@ -333,7 +358,7 @@ Review may change the spelling; the rules below are the substance.
 
 ### Diagnostics
 
-`file_span` maps a byte range of a read file to a span. `fail` and
+`file::span` maps a byte range of a read file to a `std::syntax::span`. `fail` and
 `fail_related` accept such spans. A diagnostic whose primary span is in a read
 file is reported in that file, with a related note at the invocation that
 caused it. This works for non-GTI files such as CSS and JSON, and the editor
@@ -428,7 +453,7 @@ inspection shows each expansion's observation set.
 - **Build scripts.** Unchanged. A library may move work that produces an
   expression out of a build script and into a macro.
 - **Publishing.** A published package whose macros read its own files
-  (`definition_package()`) needs those files in the archive, and only tracked
+  (`std::macro::definition()`) needs those files in the archive, and only tracked
   files are archived. `gti publish --dry-run` should report files that the
   package's own expansions observed but that are missing from the staged
   archive.
@@ -523,6 +548,35 @@ Representative workloads for acceptance:
   replacement.
 - **Glob primitives.** These are convenient, but a recorded listing is the
   smaller primitive, and globbing belongs in libraries.
+- **Make `std.filesystem` and `std.io` constant-evaluable, and build
+  `std.macro` on them.** This would give one I/O API, usable everywhere. It
+  was rejected for four reasons.
+  - **There are not two implementations to merge.** Runtime file access ends
+    in native calls (`std.filesystem` goes through
+    `gti_internal::filesystem_result`). The MIR constant executor cannot run
+    native code. A compile-time read must therefore be a compiler intrinsic
+    backed by the driver's snapshot service, whichever library name it is
+    spelled with.
+  - **The meaning differs.** A runtime path is relative to the working
+    directory, sees live state, reports `errc` and timestamps, and can write.
+    A compile-time path must be package-rooted, snapshot-consistent,
+    case-exact, recorded and read-only. Giving both the same names would hide
+    that difference.
+  - **Ordinary constant evaluation should stay pure.** Templates, array
+    bounds, `static_assert` and the constant-result cache all assume a
+    constant call is a function of its arguments. Hidden file inputs there
+    would spread tracking through every constant evaluation, not only through
+    expansions that already have a request and a cache key. C23 and C++26
+    `#embed`, Zig's `@embedFile` and Rust's `include_bytes!` all keep
+    compile-time file input as an explicit primitive for the same reason. GTI
+    already has `embed_bytes` for that role.
+  - **The duplication worth removing is in parsing, not I/O.** This proposal
+    shares at the layer above I/O instead. `file::reader()` satisfies
+    `std::io::reader` and `std::io::buffered_source`, so a parser written
+    against those concepts runs on runtime files and macro files alike.
+    Making pure libraries constant-evaluable (`std.json`, UTF-8 decoding,
+    `std.charconv` and path manipulation) is worthwhile follow-up. It lets
+    macros reuse the standard parsers without any new I/O semantics.
 
 ## Unresolved questions
 
@@ -532,11 +586,11 @@ Representative workloads for acceptance:
    the cache keeps only bytes, and parsing repeats per invocation until a
    suitable result form exists.
 2. **Generated invocations.** Is "package of the outermost written invocation"
-   the right `caller_package()` for invocations that another macro emitted?
+   the right `std::macro::caller()` for invocations that another macro emitted?
 3. **Links outside packages.** Should links be followed (as proposed) or
    confined like `embed_bytes`? If followed, can every supported platform
    watch the external targets reliably?
-4. **Dependency scope.** Should `dependency()` also see build dependencies,
+4. **Dependency scope.** Should `package::dependency` also see build dependencies,
    or dependencies available only to test targets, when the invocation is in
    such a unit?
 5. **Self-invalidation.** A macro that reads the package's own build output
@@ -550,17 +604,24 @@ Representative workloads for acceptance:
 8. **`embed_bytes` in generated code.** Should a path in a generated
    `embed_bytes` call resolve relative to the caller's package, so a macro can
    embed files it discovered without copying their bytes into tokens?
+9. **Members on compiler-provided types.** Can `@compiler_type` structs
+   declare the member functions the API uses? If not, `std::macro` falls back
+   to free functions with the same names.
+10. **A reader in constant evaluation.** Can the `std::io` concepts be
+    satisfied by a constant-evaluable type today (`expected`, spans and
+    `io_errc` in the procedural profile)? Which standard parsers are worth
+    making constant-evaluable first?
 
 ## Implementation plan
 
 1. **Reads and packages.**
-   - Add the `package` and `file` capabilities, `caller_package`,
-     `definition_package`, `dependency`, `read`, `contents`, `file_path` and
-     `file_span`.
+   - Add the `std.macro` module with `caller`, `definition`, and the
+     `package` and `file` handles (`dependency`, `read`, `contents`, `path`,
+     `span`, `reader`).
    - Build the driver's snapshot service with case-exact matching and limits.
    - Record observations in process and validate in-process reuse.
    - Report diagnostics in read files.
-2. **Listings.** Add `list` and the entry accessors, with listing digests and
+2. **Listings.** Add `package::list` and the `listing` accessors, with listing digests and
    absence for directories.
 3. **Persistent reuse.** Store and validate observation sets in the
    cross-process expansion table, and integrate with the shared incremental
@@ -632,6 +693,9 @@ No design decision yet. The requester's stated direction for this draft:
   both input kinds.
 - [RFC 0017 proposal (shared incremental frontend)](https://github.com/lang-gti-official/rfcs/pull/18):
   editor overlays and tracked compile-time inputs that observations join.
+- [`std.io` reader concepts](https://github.com/lang-gti-official/gti/blob/3ad8c8a0bff65000e8c85285b6159a5d2c4fc0b7/stdlib/std/io.gti):
+  `reader` and `buffered_source`, which `std::macro::file::reader()` satisfies
+  so parsers can be shared with runtime code.
 - [Tailwind CSS v4 theme variables](https://tailwindcss.com/docs/theme): the
   `@theme` and `@import` model that the motivating theme loader follows.
 - Rust `proc_macro::tracked_path` (unstable): prior art for file tracking that
