@@ -291,10 +291,19 @@ below are the substance.
 
 - `std::macro::caller()` is the package that owns the source unit containing the
   written invocation. If another macro generated the invocation, it is the
-  package of the outermost written invocation.
+  package of the outermost written invocation. The user's package decides,
+  for example, which theme a `view!` that a library macro emitted uses.
 - `std::macro::definition()` is the package that owns the macro's declaration.
-- `from.dependency(name)` resolves `name` as a key of `from`'s
-  `[dependencies]` table, so aliases work as written. The result is the exact
+- `from.dependency(name)` resolves `name` against the dependencies that code
+  in `from` may import in the unit being compiled. Aliases work as written:
+  - for the calling package in an ordinary unit, its `[dependencies]`;
+  - in a build program, its `[build-dependencies]`, which, as for imports,
+    excludes `[dependencies]`;
+  - in a test target, also any dependencies the manifest makes available only
+    to tests;
+  - for any other package, its `[dependencies]`.
+
+  The result is the exact
   locked revision the build uses: a registry archive, a path dependency's
   directory, or a pinned Git checkout. It returns empty when there is no such
   key. The manifest and lockfile are already build inputs, so the result needs
@@ -314,6 +323,11 @@ below are the substance.
   This is a deliberate difference from `embed_bytes`, which confines links.
   The observation records the content that was reached. The path the macro
   sees stays package-relative.
+- **Build output can be read.** Nothing stops a macro from reading inside a
+  package's build output tree (`build/gti/` under its root). Such a macro may
+  invalidate its own expansion on every build. The compiler warns once per
+  macro and path when an observation falls inside that tree. It does not
+  reject the read.
 
 ### `package::read`
 
@@ -425,7 +439,10 @@ prerequisite to confirm (see **Unresolved questions**).
 **Editor.**
 - The language server watches every observed path. For an absence, it
   watches the nearest existing ancestor, and for a listing, the directory
-  itself.
+  itself. For a followed link, it watches both the link and its target. Where
+  a platform's watcher cannot observe a target outside the project, the
+  language server revalidates those observations on each analysis generation
+  instead.
 - When a watched path changes, it re-expands the affected invocations.
 - It publishes diagnostics into non-GTI files.
 - It can offer navigation from an invocation to the files it read. For
@@ -585,17 +602,16 @@ Representative workloads for acceptance:
    a persistent constant, so the cross-invocation cache can hold it? If not,
    the cache keeps only bytes, and parsing repeats per invocation until a
    suitable result form exists.
-2. **Generated invocations.** Is "package of the outermost written invocation"
-   the right `std::macro::caller()` for invocations that another macro emitted?
-3. **Links outside packages.** Should links be followed (as proposed) or
-   confined like `embed_bytes`? If followed, can every supported platform
-   watch the external targets reliably?
-4. **Dependency scope.** Should `package::dependency` also see build dependencies,
-   or dependencies available only to test targets, when the invocation is in
-   such a unit?
-5. **Self-invalidation.** A macro that reads the package's own build output
-   directory can invalidate itself on every build. Should that be documented
-   only, as this draft prefers, or rejected?
+2. **Generated invocations.** *Decided 2026-12-15:* `std::macro::caller()`
+   is the package of the outermost written invocation.
+3. **Links outside packages.** *Decided 2026-12-15:* links are followed. The
+   language server watches link targets, and revalidates them on each
+   analysis generation where it cannot watch them.
+4. **Dependency scope.** *Decided 2026-12-15:* `package::dependency` sees the
+   dependencies the compiled unit may import, including build dependencies in
+   a build program and test-only dependencies in a test target.
+5. **Self-invalidation.** *Decided 2026-12-15:* reads inside the build output
+   tree are allowed, and the compiler warns.
 6. **Non-UTF-8 names.** Report entry names with non-UTF-8 bytes verbatim, as
    proposed, or reject them?
 7. **Host paths.** Is there a credible need for a tracked absolute-path root,
@@ -654,6 +670,13 @@ theme file.
   on the file system.
 - **Portability:** a case mismatch fails identically on macOS and Linux.
   Links inside and outside the package behave as specified.
+- **Decided rules:**
+  - A generated `view!` resolves the outermost caller's theme.
+  - `dependency()` sees build dependencies in a build program and test-only
+    dependencies in a test target, and nothing extra elsewhere.
+  - Editing a link's external target re-expands, through a watch or through
+    revalidation.
+  - Reading `build/gti/` produces one warning per macro and path.
 - **Errors:** invalid paths, directories passed to `read`, special files,
   unreadable files, missing dependencies and each limit produce located,
   named diagnostics. A diagnostic spanning a CSS or JSON file appears in that
@@ -700,6 +723,21 @@ acceptance.
   ([decision](https://github.com/lang-gti-official/rfcs/pull/20#issuecomment-7722250730)). The questions under **Unresolved questions** stay open
   for implementation. Settling one in a way that changes the accepted rules
   needs a further recorded owner decision. No implementation exists yet.
+- 2026-12-15: the owner settled unresolved questions 2 to 5, taking the
+  recommendations given in review. The semantic rules now state each answer.
+  - (2) `caller()` for a generated invocation is the package of the outermost
+    written invocation, so the user's package decides, for example, the theme.
+  - (3) Symbolic links, including targets outside the package, are followed,
+    consistent with preferring power over confinement. The language server
+    watches link targets and falls back to revalidation where it cannot watch.
+  - (4) `dependency()` resolves against what the compiled unit may import:
+    `[dependencies]` in ordinary units, `[build-dependencies]` in build
+    programs, plus test-only dependencies in test targets. This widens the
+    accepted rule, which named only `[dependencies]`.
+  - (5) Reading the build output tree is allowed. The compiler warns once per
+    macro and path; it does not reject the read.
+
+  Questions 1 and 6 to 10 remain open for implementation.
 
 ## References
 
