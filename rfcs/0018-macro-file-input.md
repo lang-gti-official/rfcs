@@ -2,13 +2,13 @@
 
 | Field | Value |
 | --- | --- |
-| Status | draft |
+| Status | accepted |
 | Authors | @gti-language-official (owner request, drafted with Claude Code) |
 | Created | 2026-12-15 |
 | Updated | 2026-12-15 |
 | Area | language |
 | Proposal | https://github.com/lang-gti-official/rfcs/pull/20 |
-| Decision | pending |
+| Decision | https://github.com/lang-gti-official/rfcs/pull/20#issuecomment-7722250730 |
 | Implementation | none |
 | Supersedes | none |
 | Superseded by | none |
@@ -29,7 +29,7 @@ it should not. In exchange, a library can offer compile-time-checked behavior
 that a user enables by adding a file, such as a Tailwind theme file, with no
 other setup.
 
-This is a draft. Nothing in it is implemented.
+The design is accepted. Nothing in it is implemented yet.
 
 ## Motivation and goals
 
@@ -670,7 +670,9 @@ theme file.
 
 ## Decision record
 
-No design decision yet. The requester's stated direction for this draft:
+The owner accepted the RFC on 2026-12-15. Earlier entries record the direction given while it was a draft.
+
+The requester's stated direction for the draft:
 - one general language feature, useful beyond Glazier, with Glazier's theme
   names as the first client;
 - no manifest keys;
@@ -691,9 +693,13 @@ direction for both (2026-12-15):
 
   The reasoning is under **Alternatives and tradeoffs**.
 
-These records are the requester's direction for the draft. They are not an
-acceptance decision. Acceptance still requires an explicit owner or
-delegated-maintainer decision, linked in the `Decision` field.
+The two entries above recorded the requester's direction for the draft, not
+acceptance.
+
+- 2026-12-15: the owner accepted the RFC as written
+  ([decision](https://github.com/lang-gti-official/rfcs/pull/20#issuecomment-7722250730)). The questions under **Unresolved questions** stay open
+  for implementation. Settling one in a way that changes the accepted rules
+  needs a further recorded owner decision. No implementation exists yet.
 
 ## References
 
