@@ -676,6 +676,25 @@ No design decision yet. The requester's stated direction for this draft:
 - no manifest keys;
 - prefer power and usability over limiting what macros may read.
 
+The requester then reviewed two points of the draft and agreed with the
+direction for both (2026-12-15):
+- **The API lives in a new `std.macro` module**, with methods on the handles.
+  `std.syntax` keeps tokens, spans, parsing and diagnostics.
+- **`std.filesystem` and `std.io` do not become constant-evaluable as the
+  layer under `std.macro`.**
+  - Compile-time reads stay a compiler intrinsic with package-rooted,
+    snapshot-consistent, recorded and read-only meaning.
+  - Ordinary constant evaluation stays pure.
+  - Code is shared at the parsing layer instead: `file::reader()` satisfies
+    the `std::io` reader concepts, and making pure standard libraries
+    constant-evaluable is follow-up work.
+
+  The reasoning is under **Alternatives and tradeoffs**.
+
+These records are the requester's direction for the draft. They are not an
+acceptance decision. Acceptance still requires an explicit owner or
+delegated-maintainer decision, linked in the `Decision` field.
+
 ## References
 
 - [RFC 0001: Typed procedural macros](0001-procedural-macros.md): the
