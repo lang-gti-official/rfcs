@@ -481,8 +481,9 @@ Keep the existing interpreter as the independent comparison engine.
 **Exit when** the language and resource cases in the
 [validation criteria](#validation-and-release-criteria) pass under forced
 AOT with replay disabled. Include the procedural corpus, an unrelated
-parser and representative Glazier macros. Check diagnostics, observations
-and cleanup against explicit expectations as well as the interpreter.
+parser and the [complete Agency and Glazier validation](#agency-and-glazier).
+Check diagnostics, observations and cleanup against explicit expectations
+as well as the interpreter.
 An unexplained mismatch, skipped native entry or silent fallback blocks
 progress.
 
@@ -545,8 +546,11 @@ on the implementation PR. Link the evidence for each item in that PR.
 - [ ] **Architecture.** Existing macro sources and manifests work unchanged.
   Production LLVM emits the host libraries. The specialized JIT is retired,
   and the application carries no macro-only entry or runtime dependency.
-- [ ] **Correctness.** The forced AOT corpus and Glazier checks prove native
-  entry with zero silent fallbacks. No outstanding discrepancy remains in
+- [ ] **Agency and Glazier.** Repeat the [full workload checks](#agency-and-glazier)
+  on the exact candidate. Link the Agency build result, Glazier test
+  inventory and results, and reconciled native execution traces.
+- [ ] **Correctness.** The forced AOT corpus proves native entry with
+  zero fallbacks. No outstanding discrepancy remains in
   expansions, diagnostics, cleanup, safety, budgets or tracked dependencies.
 - [ ] **Reuse and isolation.** All resident and cross-process reuse checks
   from phases 5 and 6 pass. Corruption, worker loss, cancellation and stale
@@ -578,12 +582,11 @@ focused checks required for submission under the GTI repository's policy.
 The merge queue validates the integration candidate and post-integration
 CI runs full validation.
 
-- Run every interpreter-compatible procedural fixture and representative
-  Glazier `tw!`, `themed!`, `ui!`, `view!` and `eager_view!` invocations
-  through forced AOT with no fallback. Record the engine and entry actually
-  used. Include token and raw-source inputs, nested calls, private helpers,
-  repeated bindings, moves, destructors and malformed output. Compare
-  against explicit expected results as well as the interpreter.
+- Run every interpreter-compatible procedural fixture through forced AOT
+  with expansion replay disabled and no fallback. Record the engine and
+  entry actually used. Include token and raw-source inputs, nested calls,
+  private helpers, repeated bindings, moves, destructors and malformed
+  output. Compare against explicit expectations and the interpreter.
 - Compare syntax, source mapping, binding relationships modulo fresh IDs,
   exact diagnostics and related locations, observations, charges, cleanup,
   application MIR and runtime results. Test limits just below, at and
@@ -604,6 +607,39 @@ CI runs full validation.
   Check that target executables contain no macro entry, host support
   dependency or macro-only initialization. Update the architecture,
   driver, tooling and diagnostic documentation before rollout.
+
+### Agency and Glazier
+
+Phase 4 and final integration acceptance both require the following proof.
+Record the compiler, application, framework and dependency revisions, host,
+target, commands and logs. Use unmodified sources and manifests. Start from
+clean project outputs, force AOT in every compiler process and disable
+expansion replay throughout the build, including dependencies.
+
+- Build Agency through route generation, compilation and linking. Verify
+  that the build produces the application executable. A semantic check or
+  a reduced example cannot establish this.
+- Discover, build and run the entire applicable Glazier test suite, including
+  the framework, UI, packages and separately registered integration tests.
+  Every applicable test must pass. Match results to the test inventory.
+  Run platform-specific tests on their supported hosts and document any
+  platform exclusions. Missing prerequisites, unsupported macro operations,
+  omitted tests and unexplained skips block acceptance.
+- Cover `tw!`, `themed!`, `ui!`, `view!` and `eager_view!`. Supplement
+  the full workloads with focused cases if a named macro is absent. Keep
+  the evidence for those cases separate from the full runs.
+
+Record each procedural invocation at the caller, including nested calls,
+and match its request identity and producer to an actual native library
+entry and outcome in the worker. Report counts by workload and macro.
+Every dispatched invocation must be accounted for, with zero expansion
+replays, interpreter executions, ORC executions or fallbacks. Missing
+traces or unmatched requests block acceptance. A helper running natively
+while the interpreter runs the macro body fails this check.
+
+Run the interpreter comparison separately on the same inputs. Ordinary
+`constexpr` evaluation remains permitted. Measure normal cache reuse in
+separate runs so a cache hit cannot stand in for proof of native execution.
 
 ## Decision record
 
