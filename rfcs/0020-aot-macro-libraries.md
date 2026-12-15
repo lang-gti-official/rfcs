@@ -7,7 +7,7 @@
 | Created | 2026-12-15 |
 | Updated | 2026-12-15 |
 | Area | compiler |
-| Proposal | pending |
+| Proposal | https://github.com/lang-gti-official/rfcs/pull/22 |
 | Decision | pending |
 | Implementation | none |
 | Supersedes | none |
