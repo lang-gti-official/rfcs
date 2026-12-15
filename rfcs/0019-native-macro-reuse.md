@@ -9,7 +9,7 @@
 | Area | compiler |
 | Proposal | https://github.com/lang-gti-official/rfcs/pull/21 |
 | Decision | pending |
-| Implementation | none |
+| Implementation | https://github.com/lang-gti-official/gti/pull/1074 |
 | Supersedes | none |
 | Superseded by | none |
 
@@ -28,6 +28,13 @@ generated expression in the caller. Existing macros keep their source and
 package layout. The interpreter for GTI's verified mid-level intermediate
 representation (MIR) remains the reference evaluator and handles programs
 outside the native profile.
+
+Use **one LLVM backend with two execution profiles**. Application code
+and macro code should share lowering for ordinary computation. The
+procedural profile supplies checked storage, resource accounting and
+compiler services. [GTI PR 1074][prototype] is an opt-in experiment with
+a different execution strategy. Its measurements motivate extracting shared
+lowering before committing to a persistent image format.
 
 ## Motivation and goals
 
@@ -54,7 +61,7 @@ Glazier illustrates both costs. Its `tw!` and `view!` macros need the names
 declared by the caller's theme and its imports. They can perform the same
 parsing work on many different inputs. [RFC 0018][files] specifies a shared snapshot of
 file bytes. A snapshot hit can still leave the macro parsing that CSS again.
-Native execution can make each parse cheaper. A separate facility would be
+The goal is to make each parse cheaper. A separate facility would be
 needed to guarantee just one parse across invocations.
 
 Success means faster **whole builds and edits** with equivalent expansions,
@@ -255,7 +262,69 @@ alone. It never needs to link the application, load a project plugin or invoke
 a second build recursively. Both `gti check` and `gti build` use this
 interface. Neither needs a target executable to expand a macro.
 
+### Shared LLVM lowering and profile boundaries
+
+The [application path][app-entry] admits a verified `LoweredProgram` and
+creates a [session][app-session] with application layouts, calling conventions
+and runtime facilities. A macro can run during semantic analysis, before
+that program exists. The [application body emitter][app-body] assumes those
+facilities even for simple functions. Its rejection of procedural syntax
+must remain in force.
+
+The [phase-one emitter][jit] solved that ordering problem by generating
+host control flow directly from staged MIR. It binds an [evaluator
+callback][callbacks] for every instruction and terminator. Even a branch
+asks the evaluator which edge to take. For some integer operations the
+evaluator prepares operands and calls a generated overflow-checked kernel.
+This preserves the reference execution machinery, but also retains its
+value representation, lookup costs and [per-call frames][frames]. Extending
+this emitter independently would give each new GTI operation two LLVM
+implementations to maintain.
+
+Extract shared emitters **inside the existing LLVM backend**. Each profile
+admits its own verified input and supplies the facts the emitter needs.
+Keep application program ownership in the application session. A procedural
+session owns its sealed program for the lifetime of emission. Share code
+for constructing LLVM IR, never mutable IR objects across sessions.
+
+| Area | Common implementation | Procedural policy |
+| --- | --- | --- |
+| Session and emission | Target initialization, module construction, verification and compatible object emission | Generate for the build host, keep GTI target facts explicit and expose only private entries |
+| Scalar operations | Typed constants, conversions, comparisons, checked arithmetic and compatible floating-point operations | Preserve GTI widths, rounding, failure order and source sites. Use a checked service when equivalence is unavailable |
+| Control flow and values | Block and successor handling, scalar locals, SSA values, branches, switches and direct calls | Pass the request context, preserve charges, depth and cancellation, and use a private calling convention |
+| Storage and cleanup | Projection logic, field operations, constructor and destructor calls where representations agree | Preserve abstract storage identity, bounds, liveness, loans, moves and ordered cleanup. Keep checked handles where physical addresses are insufficient |
+| Optimization | Reuse passes whose preconditions hold in both profiles | Preserve observable charge points and failures. Verify the final set of external references |
+
+Start with [checked arithmetic][app-scalar]. Give the common emitter typed
+LLVM operands and the verified operation. The application routes overflow
+to its failure continuation. A macro reports the same failure at the
+recorded source site with the exact work consumed. On success the next
+operation can consume an LLVM value directly. For an ordinary scalar loop,
+keep the induction variable and accumulator in generated code and call a
+known helper directly. Budget and depth checks still apply. Converting
+every intermediate value to an evaluator `ConstantValue` defeats this path.
+
+Keep syntax handles, hygiene, tracked reads, target queries, cancellation
+and located diagnostics behind the procedural contract. Where explicit
+checks suffice, emit them inline. Resource checks must remain observable
+in the order specified under [budget and failure order](#budget-and-failure-order).
+Never substitute unrestricted host memory, the application's allocator
+or its ambient runtime imports for checked compile-time operations.
+
+For each new MIR operation, record the application and procedural dispositions
+in the backend coverage inventory. Require an explicit choice of shared
+lowering, a justified profile-specific operation or rejection. Test the two
+profiles together where semantics coincide. Retire the prototype's duplicate
+arithmetic and control-flow emission as shared lowering takes over. The MIR
+interpreter remains an independent reference.
+
 ### Host execution
+
+The [prototype][jit] embeds the addresses of live MIR descriptors and
+service functions in its JIT module. They expire with the evaluation or
+process. Reuse requires stable descriptor indices, a versioned service table
+and fresh request bindings. Never serialize those addresses or retain
+pointers into a previous frontend snapshot.
 
 Use LLVM to emit a host object on demand and link it into a private,
 versioned image. Load it in a compiler-owned worker process started lazily
@@ -331,12 +400,15 @@ Evict inactive entries without invalidating live calls.
 
 ### Tooling and observability
 
-Give development and verification builds three selectable policies. Names
+Give development and verification builds four selectable policies. Names
 below describe behavior, with final CLI spelling open for review.
 
 - **Interpret** uses the reference engine for executions.
 - **Prefer native** selects an eligible image and explains any fallback in
   verbose output. Start with this mode opt-in.
+- **Force native** requires native execution on every expansion miss.
+  Diagnose an unsupported operation or unavailable image generation
+  explicitly. Disable expansion replay when testing actual execution.
 - **Compare** runs both engines against the same immutable inputs in
   isolated request state. Bypass expansion hits for the comparison, compare
   the normalized results and publish the interpreter result once on
@@ -402,9 +474,10 @@ the image loader and the request interface each have a separate obligation.
 - Treat missing, corrupt, incompatible or unauthenticated records as
   misses **before loading**. If the worker is unavailable before a request starts,
   prefer-native mode selects the interpreter. A cache write failure may
-  prevent reuse but cannot change a successful evaluation. A valid program
-  outside the supported native subset runs under interpretation. An invalid
-  GTI program follows the ordinary diagnostic path regardless of cache contents.
+  prevent reuse but cannot change a successful evaluation. Prefer-native
+  mode interprets valid programs outside the supported native subset.
+  An invalid GTI program follows the ordinary diagnostic path regardless
+  of cache contents.
 - After admission, a native code generation defect, worker crash, invalid
   response or engine disagreement is a compiler failure. Discard the request,
   quarantine the implicated image and report the stage and macro location.
@@ -430,6 +503,51 @@ For a fixed workload, native execution breaks even when the time saved over
 all actual executions exceeds the extra preparation, validation, loading
 and transport time. Count invocations that execute after expansion reuse.
 A count of call sites alone cannot predict the saving.
+
+### Phase-one evidence and its limits
+
+[GTI PR 1074][prototype] reports a pair of uncached builds of Glazier
+`553ed1e`'s Tailwind utilities test target at GTI `e1983e66b`. Both modes
+passed all 90 tests and charged identical work for each of 522 expansions.
+The interpreter build took 15.50 s, including 1.83 s executing macros.
+Forced native took 508.14 s, including 490.17 s compiling 522 images and
+2.45 s executing them. Those are single target builds. The image count
+measures compilations, not distinct programs. Reuse addresses compilation
+cost. Even eliminating it entirely would leave the execution cost to address.
+
+A separate local profiling experiment used [GTI `a36fd4c66`][profile-head],
+a Release build on a macOS arm64 Mac mini with LLVM 23.1.2. Each pair
+alternated the unmodified and instrumented compilers in forced native mode.
+Both produced identical application MIR, step counts, native entry counts
+and arithmetic kernel counts. Times below are median execution times.
+The last column is the median fraction of samples in evaluator callbacks
+within a trial, with the observed range in parentheses.
+
+| Workload | Pairs | Unmodified | Instrumented | Evaluator share |
+| --- | ---: | ---: | ---: | ---: |
+| Integer helper, 30,000 loop iterations | 9 | 19.38 ms | 20.03 ms | 95.5% (95.0–95.7%) |
+| One Glazier `tw!` class list | 7 | 12.44 ms | 12.45 ms | 94.7% (88.8–95.1%) |
+| 16 distinct Glazier `tw!` calls together | 2 | 69.34 ms | 62.73 ms | 89.5% (88.2–90.7%) |
+
+The first two workloads follow the [PR's benchmark inputs][prototype].
+The third takes every 17th `tw!` expression starting with the first of 259
+in Glazier's `packages/tailwind/tests/utilities.gti`. It is a sample of
+inputs, separate from the full target build.
+
+A second thread collected 196,752 samples of the innermost active region
+at randomized intervals of approximately 0.6–3.4 microseconds. The service
+share includes `step` and `edge` and their callees, suspending that attribution
+while generated helpers or arithmetic kernels ran. Timings exclude staging,
+compilation, teardown, result sealing and caller checking. A finer
+breakdown on the two Glazier workloads attributed about 24–26% of
+execution to invocation and frame management and about 2.5–2.6% to
+`executeSyntax` (seven trials and one trial respectively). These separate
+estimates overlap the callback totals.
+They exclude syntax work outside that function.
+
+Sampling perturbs execution. The callback share includes required language
+work and places no lower bound on the possible speedup. Measure absolute
+time and allocations as well as the fraction of execution in services.
 
 ### Measurement plan
 
@@ -471,6 +589,9 @@ or code to the application.
 | Keep improving staged MIR and expansion reuse | Smallest change when preparation dominates | Fresh, distinct inputs still run in the interpreter |
 | Optimize the interpreter or add bulk primitives | Benefits ordinary constant evaluation too | New fast operations need precise accounting and coverage, general library loops still dispatch |
 | Share parsed constants across invocations | Can remove repeated theme parsing entirely | Requires stable values, tracked invalidation and a decision about logical charges. Helps less with unique work |
+| Prioritize caching the phase-one code | Avoids recompilation after rebinding the services and descriptors | Retains evaluator work on every instruction and ties the cache to a temporary representation |
+| Grow a separate macro LLVM backend | Isolates the initial implementation | Duplicates operation lowering, optimizer fixes and coverage as the language evolves |
+| Pass staged MIR straight to the application emitter | Appears to reuse all lowering | Requires unavailable application facts and risks admitting runtime capabilities during compilation |
 | Compile in memory for each process | Avoids persistent executable storage | Repeats code generation on each command-line build |
 | Load arbitrary native plugins in the compiler | Familiar host toolchain and direct calls | Gives up the closed operation set and puts plugin faults inside the compiler |
 | Cache compiler-produced native images in a worker | Reuses code across calls and processes while preserving a narrow interface | Adds a host backend profile, a trusted cache, packaging and process overhead |
@@ -493,34 +614,68 @@ work. The owner can decide that policy independently.
 4. **Resource policy.** What resident and disk limits, worker lifetime and
    diagnostic-latency thresholds should the CLI and editor adopt? Which
    controls and counters should be stable user-facing options?
+5. **Shared lowering boundary.** Which value and storage representations
+   allow direct helper calls without losing provenance, exact failure order
+   or accounting? Use scalar loops and a parser with temporary allocations
+   to test the boundary before stabilizing the image ABI.
 
 These choices can be prototyped independently. None can relax the semantic,
 observation or publication rules above.
 
 ## Implementation plan
 
-1. **Establish a baseline.** Instrument the existing staged evaluator and
-   caches. Preserve a reproducible Glazier edit workload and a small,
-   independently distributable parser fixture. Identify checks that still
-   run before a warm producer hit.
-2. **Prove the execution boundary.** Add the procedural lowering profile,
-   host-service interface and an opt-in worker. Start with the two-file
-   `select!` example, checked scalar helpers, syntax spans and failures.
-   Compare with the interpreter and prove the application backend still
-   rejects procedural operations.
-3. **Prove reuse.** Add bounded in-process image reuse, then the driver-owned
-   persistent record and fast producer lookup. Demonstrate a second process
-   expanding changed tokens without native recompilation or redundant full
-   staging when complete evidence exists. Exercise concurrent publication,
-   damaged records and invalidation before widening eligibility.
-4. **Cover library workloads.** Extend checked operations to source capture,
-   text, aggregates, containers, cleanup, nested macros and tracked reads.
-   Exercise distinct callers, imports, package archives and target queries.
-   Require the native path to run the representative Glazier cases.
-5. **Validate the installed tools.** Package the matching worker and support
-   code with the compiler. Validate CLI and editor behavior separately,
-   publish the performance report and decide whether either default should
-   change. Keep the reference path available for diagnosis.
+### Phase 1 — Establish execution and a baseline
+
+[GTI PR 1074][prototype] demonstrates invocation-local LLVM ORC execution
+in the compiler process. It uses verified staged MIR, keeps interpretation
+as the default and includes a [differential fixture][differential]. This
+experiment provides the baseline above. It lacks shared application lowering,
+a reusable image and worker isolation.
+
+### Phase 2A — Share ordinary LLVM lowering
+
+Extract the common operations described [above](#shared-llvm-lowering-and-profile-boundaries)
+before stabilizing the artifact format. Begin with checked scalar operations,
+locals, branches and direct helper calls. Keep the existing checked services
+available for representations that need them.
+
+**Exit criteria.** Show that a macro calls a scalar helper directly
+and the helper loop keeps its values and control flow in LLVM without
+per-operation evaluator dispatch. Check generated IR and actual execution. Differentially
+test both profiles where applicable, including overflow versus exhaustion,
+cancellation, recursion, cleanup and failure locations. Preserve the full
+interpreter-compatible macro corpus under forced native execution. Rerun
+the paired measurements, show fewer service calls and lower absolute time
+in evaluator services on the helper and representative parser, and report
+total execution time and application-code regressions. Compare against the phase-one
+execution strategy with identical inputs and expansion reuse disabled.
+A reduced percentage alone cannot establish improvement.
+
+### Phase 2B — Reuse the native program
+
+Introduce relocatable bindings and bounded in-process reuse first. Then add
+driver-owned authenticated artifacts and fast producer lookup. Exercise
+persistent loading in controlled validation before exposing it in production.
+
+**Exit criteria.** With expansion reuse disabled, demonstrate one compilation
+per distinct eligible program while resident, including concurrent callers.
+Record producer identities on Glazier so the expected count is independently
+checkable. Show zero recompilations and no redundant full staging in a new
+process given a valid image and complete producer proof, even after changing
+invocation tokens. With expansion reuse enabled, a valid expansion hit must
+perform zero executions. Test invalidation, damaged records, publication
+races, eviction and fresh bindings against the rules below.
+
+### Phase 3 — Validate isolation, performance and deployment
+
+Optimize remaining checked storage and service costs. Package and exercise
+the worker and matching support code before enabling persistent native
+execution for users. Keep token traversal and temporary work local to the
+worker. Validate the installed CLI and editor separately on both supported
+hosts, including worker loss, cancellation and tracked inputs. Publish
+cold, resident and cross-process results against the interpreter. Retain
+the interpreter default until the [measurement criteria](#measurement-plan)
+are met and an explicit default decision is made.
 
 Implementation tracking belongs in GTI after a decision. Coordinate with
 [the staged evaluation roadmap][plan], [verified macro program reuse][reuse-pr]
@@ -570,7 +725,9 @@ follows the compiler repository's policy.
 ## Decision record
 
 Draft for discussion. The owner requested a proposal for native compilation
-and reuse on 2026-12-15. Design approval and implementation remain pending.
+and reuse on 2026-12-15. The same day's review of [the prototype][prototype]
+moved shared LLVM lowering ahead of image reuse in the proposed sequence.
+Design approval, production rollout and any default change remain open.
 
 ## References
 
@@ -596,6 +753,16 @@ and reuse on 2026-12-15. Design approval and implementation remain pending.
 - [GTI PR 1059][reuse-pr] concerns interpreter program reuse. [GTI PR 1051][files-pr]
   tracks the file-input implementation. Each is a separate work item.
 
+[prototype]: https://github.com/lang-gti-official/gti/pull/1074
+[profile-head]: https://github.com/lang-gti-official/gti/tree/a36fd4c66df443faa6148bae224d68497d16f689
+[app-entry]: https://github.com/lang-gti-official/gti/blob/a36fd4c66df443faa6148bae224d68497d16f689/src/compiler/llvm_backend.cpp#L265-L307
+[app-session]: https://github.com/lang-gti-official/gti/blob/a36fd4c66df443faa6148bae224d68497d16f689/src/compiler/llvm/session.h#L84-L100
+[app-body]: https://github.com/lang-gti-official/gti/blob/a36fd4c66df443faa6148bae224d68497d16f689/src/compiler/llvm/body.cpp#L224-L280
+[app-scalar]: https://github.com/lang-gti-official/gti/blob/a36fd4c66df443faa6148bae224d68497d16f689/src/compiler/llvm/scalar.cpp#L571-L640
+[jit]: https://github.com/lang-gti-official/gti/blob/a36fd4c66df443faa6148bae224d68497d16f689/src/compiler/llvm/native_macro.cpp#L38-L146
+[callbacks]: https://github.com/lang-gti-official/gti/blob/a36fd4c66df443faa6148bae224d68497d16f689/src/compiler/mir_constant_evaluator.cpp#L4059-L4107
+[frames]: https://github.com/lang-gti-official/gti/blob/a36fd4c66df443faa6148bae224d68497d16f689/src/compiler/mir_constant_evaluator.cpp#L3857-L3879
+[differential]: https://github.com/lang-gti-official/gti/blob/a36fd4c66df443faa6148bae224d68497d16f689/tests/project/native_macros/compare.py
 [baseline]: https://github.com/lang-gti-official/gti/tree/909c28035234a55f1e269d8ba54ba686d945d3ca
 [macros]: 0001-procedural-macros.md
 [files]: 0018-macro-file-input.md
