@@ -317,8 +317,11 @@ function with no borrowing input, and the error for an ambiguous elided result.
 ### LC-7. Relations that are not written
 
 Today, if a `mut` destination parameter's type names no lifetime, the body may
-store another input there and callers rely on the body. This proposal keeps that
-and makes it exact: the constraints the body needs between its own unwritten input
+store another input there and callers rely on the body. That works for a view passed
+straight through, as in `add` above. It is rejected when the body first wraps a
+reference parameter in a class, and accepted without protecting the owner when it
+wraps one in an enum (gti#1315). This proposal gives all of these the first
+behavior and makes it exact: the constraints the body needs between its own unwritten input
 lifetimes become part of the function's contract, and callers must satisfy them.
 
 - Only relations between inputs are inferred. A result still follows elision or a
