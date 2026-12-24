@@ -225,12 +225,21 @@ Every type has an ordered list of lifetime slots, possibly empty:
 | --- | --- |
 | `T&`, `mut T&` | its own, then those of `T` |
 | `std::string_view`, `c_string` | one |
-| class, struct or enum | its declared lifetime parameters, one for each stored reference or view whose lifetime is not written, then those of its type arguments |
+| class, struct or enum | its declared lifetime parameters, one for each unwritten slot of its field, base and payload types, then those of its type arguments |
 | lambda | those of its captures |
 | erased callable (`std::function`, `std::function_ref`, ...) | one for everything its target holds, then those its signature fixes |
 | `std::task<T>` | one for everything the task was started with, then those of `T` |
 | raw pointer | those of the pointee, not checked through the pointer |
-| other types | none |
+| array, unique owner, shared pointer, parameter pack element and any other type that contains types | those of the types it contains |
+| scalar, enum without payloads, function item | none |
+
+An unwritten slot nested in a field's type counts: `std::vector<std::string_view>
+names;` gives its class one slot. A type that reaches itself, directly or through
+other types, uses the same slots at every recursive occurrence with the same type
+arguments, so the list is finite.
+
+The table must stay exhaustive over the compiler's type kinds. A kind without a row
+is an internal error, never "none".
 
 Slots exist only inside the borrow checker.
 
@@ -280,6 +289,8 @@ write a shorter one back:
 - Slots of `T` inside a `mut T&` may not change.
 - A class or enum slot takes the strictest variance of its uses in fields, bases
   and payloads, computed as a fixed point for recursive types.
+- `std::task<T>` has the variance of its result type, and its first slot may be
+  shortened.
 - Storage that can be written through a shared reference (`std::ref_cell`,
   `std::mutex`, atomics) and mutable raw pointers do not allow change.
 - Callable parameters go the opposite way; callable results go the same way.
@@ -293,9 +304,21 @@ the view were long.
 
 ### LC-5. When a loan is live, and what conflicts
 
-A borrow creates a loan. The loan is live at a point if its lifetime reaches a type
-of some variable or value that is still needed there. A later use, a pending
-destructor (LC-8) and a caller's lifetime all count as needing it.
+A borrow creates a loan and puts it in one lifetime at one point. From there loans
+move along control flow:
+
+- When a value flows (LC-3) at a point, the loans its lifetimes hold **at that point**
+  enter the destination's lifetimes. The relation holds on every path from there, and
+  not before it or on other paths.
+- When a variable is completely overwritten or ends, the loans it held leave its
+  lifetimes.
+- Loans that enter a caller's lifetime never leave it.
+
+A loan is live at a point if a lifetime that holds it there is still needed there. A
+variable's lifetimes are needed while it may be used later or has a pending
+destructor (LC-8). A caller's lifetime is always needed. So a borrow returned on one
+path is live on that path only, and a borrow stored in the caller's container in one
+loop iteration is still live at the top of the next.
 
 While a loan is live, conflicting access to the borrowed place is an error. The
 place and access rules do not change: disjoint fields, reborrows, two-phase
@@ -326,13 +349,24 @@ lifetimes become part of the function's contract, and callers must satisfy them.
 
 - Only relations between inputs are inferred. A result still follows elision or a
   written lifetime.
-- If the destination's type names a lifetime, nothing is inferred for it, and a
-  missing relation is an error, as today.
+- This is decided for each slot. A slot whose lifetime is written gets nothing
+  inferred, and a missing relation is an error, as today. An elided slot or `_` in the
+  same type can still receive one.
+- The destination may be any slot of a parameter or receiver that the body can write
+  through, including storage that is writable through a read-only reference.
+- A constructor's object is an input for this rule. `Ref(int& x) : r(x)` therefore
+  records that `x` must outlive the object's unwritten slot, and a second parameter
+  the constructor does not store is not held.
+- A flow into a global is not a relation between inputs. The value must be `static`.
+- Relations are recorded for each erased instance, between individual slots, because
+  a generic body can relate slots inside two type arguments.
 - Recursive functions take the least fixed point. It exists and is finite, since a
   signature has finitely many lifetimes.
-- Interface methods, overridable methods, `extern` declarations and calls through
-  callable values have no body to rely on. An unwritten relation there is an error
-  at the store.
+- Interface methods, overridable methods and `extern` declarations have no single body
+  to rely on. An unwritten relation there is an error at the store.
+- A callable value hides which function it holds. A call through one assumes every
+  relation this rule could infer for its signature. Converting a function to a
+  callable type is therefore allowed, and an unsafe call through it is rejected.
 - A compiled package records inferred relations in its interface. Changing them
   can break callers, as changing a stored borrow does today.
 
@@ -341,7 +375,11 @@ lifetimes become part of the function's contract, and callers must satisfy them.
 Destroying a value needs every slot its destructor may observe, including slots of
 fields and bases it destroys. `[[unsafe_drop_unobserved]]` keeps its meaning: the
 class's own destructor needs none, and its contents are judged by their own
-destructors.
+destructors. It also turns off the writing rule below for that destructor, because it
+asserts that the destructor touches nothing the object borrows.
+
+This applies whether or not the borrowed value has a destructor of its own
+([gti#1338](https://github.com/lang-gti-official/gti/issues/1338)).
 
 Destroying a value that has a destructor also counts as writing everything the
 value can reach through a `mut` reference it holds. A borrow made through that
@@ -362,7 +400,7 @@ separate decision.
 ### LC-10. Nothing is unknown
 
 Every value has a type, so every flow produces constraints. If the compiler cannot
-determine a slot, the program is rejected. If the cause is a missing case in the
+determine a slot, or a loan's source, the program is rejected. If the cause is a missing case in the
 compiler, that is an internal error, never an acceptance.
 
 A checked reference made from a raw pointer in unsafe code has a lifetime the
@@ -737,6 +775,13 @@ The same day the owner answered the four questions the first draft raised:
    slowdown. The numbers in the budget are the authors' proposal to meet that.
 
 These settled parts of the draft before it was accepted.
+
+### Revisions after acceptance
+
+2026-12-24, from an independent review of the rules before implementation: LC-1 covers
+every type that contains types, and recursion; LC-5 states when a flow takes effect;
+LC-7 is decided per slot and covers constructors, globals and callable values; LC-8
+says what `[[unsafe_drop_unobserved]]` turns off.
 
 ## References
 
