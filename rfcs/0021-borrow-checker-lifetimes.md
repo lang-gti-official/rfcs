@@ -368,14 +368,16 @@ store another input there and callers rely on the body. That works for a view pa
 straight through, as in `add` above. It is rejected when the body first wraps a
 reference parameter in a class, and accepted without protecting the owner when it
 wraps one in an enum (gti#1315). This proposal gives all of these the first
-behavior and makes it exact: the constraints the body needs between its own unwritten input
-lifetimes become part of the function's contract, and callers must satisfy them.
+behavior and makes it exact. A body may need one of its input lifetimes to outlive
+another that is unwritten. Each such constraint becomes part of the function's contract,
+and callers must satisfy it.
 
 - Only relations between inputs are inferred. A result still follows elision or a
   written lifetime.
-- This is decided for each slot. A slot whose lifetime is written gets nothing
-  inferred, and a missing relation is an error, as today. An elided slot or `_` in the
-  same type can still receive one.
+- This is decided for each destination slot. A slot whose lifetime is written gets
+  nothing inferred, and a missing relation is an error, as today. An elided slot or `_`
+  in the same type can still receive one. The lifetime of the stored value may be
+  written or not.
 - The destination may be any slot of a parameter or receiver that the body can write
   through, including storage that is writable through a read-only reference.
 - A constructor's object is an input for this rule. `Ref(int& x) : r(x)` therefore
@@ -463,7 +465,9 @@ standard one must follow the same rule.
 
 Every value has a type, so every flow produces constraints. If the compiler cannot
 determine a slot, or a loan's source, the program is rejected. If the cause is a missing case in the
-compiler, that is an internal error, never an acceptance.
+compiler, that is an internal error, never an acceptance. The same applies to a body
+that lowering could not represent faithfully, for example because it replaced a
+statement after an error: such a body is never accepted.
 
 The same holds for whole programs. Every route that produces a program runs the
 check on all its bodies: a direct compile, a project build, a build with source or
