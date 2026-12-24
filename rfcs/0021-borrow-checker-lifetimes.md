@@ -2,14 +2,14 @@
 
 | Field | Value |
 | --- | --- |
-| Status | draft |
+| Status | accepted |
 | Authors | @gti-language-official (with Claude) |
 | Created | 2026-12-24 |
 | Updated | 2026-12-24 |
 | Area | compiler |
 | Proposal | https://github.com/lang-gti-official/rfcs/pull/23 |
-| Decision | pending |
-| Implementation | none |
+| Decision | https://github.com/lang-gti-official/rfcs/pull/23#issuecomment-8025955369 |
+| Implementation | https://github.com/lang-gti-official/gti/pull/1333 |
 | Supersedes | none |
 | Superseded by | none |
 
@@ -36,7 +36,7 @@ The end state is:
 - a comparison with `rustc` has no unexplained difference in either direction;
 - the checks this replaces are deleted.
 
-This is a draft. It stands on its own: its baseline is GTI `main` at
+This proposal stands on its own: its baseline is GTI `main` at
 [`97edb4e30`](https://github.com/lang-gti-official/gti/commit/97edb4e30a9b3ecbe63da56c6717ec1a0aba5b2b),
 and it does not inherit decisions from earlier lifetime or container proposals.
 
@@ -652,11 +652,38 @@ accepts.
 Until step 5, use-after-free bugs are still fixed in the current checker. Each fix
 adds its programs to the comparison.
 
-Implementation tracking: none yet.
+Implementation tracking: step 1 is [gti#1333](https://github.com/lang-gti-official/gti/pull/1333).
 
 ## Validation and release criteria
 
-Before the switch (step 5):
+The new checker becomes the default (step 5) only when all six gates hold. The owner
+set them on 2026-12-24.
+
+1. **Safety.** GTI accepts no generated program that Rust rejects, unless a written
+   argument shows why it is safe. An open issue is not an argument. Every
+   use-after-free ever filed against the borrow checker, open or closed, is a
+   rejecting test.
+2. **Coverage.** Before its result counts, the comparison covers `mut` borrows, async,
+   inheritance, closures, destructors and generics as well as the shapes it started
+   with.
+3. **The tests are shown to work.** Breaking the checker on purpose, one rule at a
+   time, fails a test every time. The checker reports an error whenever it cannot work
+   out where a borrow comes from.
+4. **Existing code.** The standard library, the examples and the three downstream
+   projects compile and pass their tests. An exception is unsafe code, or a break the
+   owner approved. No program crashes the compiler, and every remaining wrong
+   rejection is listed with its reason.
+5. **Speed.** Every measurement is within the [budget](#budget): past 25% the design is
+   reworked, past 50% the owner decides.
+6. **Time side by side.** Both checkers run on all new work for two weeks and every
+   disagreement is explained. If a new unsafe accepted program is found, the two weeks
+   start again.
+
+Unwritten stores (LC-7) have no direct Rust equivalent. They are compared with a Rust
+program that writes the inferred lifetimes, and accepted ones also run under a memory
+checker.
+
+In detail, those gates require:
 
 - **Corpus:** every program compiles, or has a recorded outcome as described under
   [Compatibility and migration](#compatibility-and-migration).
@@ -677,19 +704,27 @@ Before the switch (step 5):
 - **Independent review:** a reviewer derives cases from these rules before reading the
   implementation.
 
-Before calling the work complete (step 6): the replaced code is gone, and the
+After the switch the old checker keeps running in tests for a second quiet period, so
+that going back stays easy. Before calling the work complete (step 6): the replaced
+code is gone, and the
 language and architecture documents describe the new model.
 
 Document checks here do not establish any of this.
 
 ## Decision record
 
-The design is not accepted.
+**Accepted by the owner on 2026-12-24.** The owner directed that this proposal be
+implemented, subject to the six gates in
+[Validation and release criteria](#validation-and-release-criteria), and added that where
+the two languages do not fit together GTI takes its own way with as much guidance from
+Rust as possible.
 
-On 2026-12-24 the owner asked for this draft, and asked that it stand alone, start
+Before that:
+
+On 2026-12-24 the owner asked for a draft, and asked that it stand alone, start
 from current `main` rather than earlier lifetime decisions, and aim for all code to
 compile and match Rust wherever Rust can express the same thing. That request
-authorizes the draft, not the design.
+authorized the draft, not the design.
 
 The same day the owner answered the four questions the first draft raised:
 
@@ -701,8 +736,7 @@ The same day the owner answered the four questions the first draft raised:
 4. **Compile time may vary.** Set a wide margin that corrects course on a significant
    slowdown. The numbers in the budget are the authors' proposal to meet that.
 
-These settle parts of the draft. They do not accept the RFC or authorize its
-implementation.
+These settled parts of the draft before it was accepted.
 
 ## References
 
