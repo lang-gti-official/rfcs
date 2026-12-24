@@ -396,6 +396,20 @@ value can reach through a `mut` reference it holds. A borrow made through that
 reference cannot outlive the value, whether it is returned or stored
 ([gti#1301](https://github.com/lang-gti-official/gti/issues/1301), #1321).
 
+Destroying an erased callable needs only the callable's own slot, because that slot
+covers everything its target holds (LC-9). A lifetime that appears only in the
+callable's parameter or result types is not held by the value, so destruction does not
+need it. Rust's drop check is stricter: it requires every lifetime in the type. Two
+conditions make this safe:
+
+- Converting to an erased callable always produces both relations: from the target's
+  held slots to the erased slot, and between each parameter slot of the erased signature
+  and the target's. A slot that is not held still takes part in relations.
+- Those relations outlast the converted temporary. The checker may forget a variable that
+  has ended only after it has kept every relation that passes through it. A target that
+  collects its arguments shows why: the argument's lifetime reaches the erased slot
+  through the target, which is moved into the callable and gone.
+
 ### LC-9. Erased and dispatched calls
 
 An erased callable's slot must cover everything its target holds. A lifetime
@@ -807,7 +821,8 @@ These settled parts of the draft before it was accepted.
 every type that contains types, and recursion; LC-5 states when a flow takes effect;
 LC-7 is decided per slot and covers constructors, globals and callable values; LC-8
 says what `[[unsafe_drop_unobserved]]` turns off. LC-9's restriction on unique
-allocations is limited to erased types.
+allocations is limited to erased types. LC-8 says what destroying an erased
+callable needs, a deliberate difference from Rust.
 
 ## References
 
