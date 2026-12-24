@@ -235,8 +235,10 @@ Every type has an ordered list of lifetime slots, possibly empty:
 
 An unwritten slot nested in a field's type counts: `std::vector<std::string_view>
 names;` gives its class one slot. A type that reaches itself, directly or through
-other types, uses the same slots at every recursive occurrence with the same type
-arguments, so the list is finite.
+other types, uses its own unwritten slots at every recursive occurrence, whatever the
+type arguments there. The slots of those type arguments come by substitution, so
+`Node<Pair<T, T>>` inside `Node<T>` holds `T`'s slots twice and adds none. The list is
+therefore finite, and sharing can only add errors, never hide one.
 
 The table must stay exhaustive over the compiler's type kinds. A kind without a row
 is an internal error, never "none".
@@ -365,8 +367,16 @@ lifetimes become part of the function's contract, and callers must satisfy them.
 - Interface methods, overridable methods and `extern` declarations have no single body
   to rely on. An unwritten relation there is an error at the store.
 - A callable value hides which function it holds. A call through one assumes every
-  relation this rule could infer for its signature. Converting a function to a
-  callable type is therefore allowed, and an unsafe call through it is rejected.
+  relation this rule could infer between the slots of its signature, so converting a
+  function that needs only such relations is allowed, and an unsafe call is rejected.
+  This also rejects some calls whose target stores nothing.
+- That covers the signature only. If the target needs a relation between a signature
+  slot and anything else, such as a capture, a bound receiver or a global, no call
+  could check it, so the conversion is an error.
+- Slots that arrive through a type argument count as unwritten. A generic function
+  that calls through a callable therefore passes the relation on to its own callers.
+  A body that cannot pass one on, such as a virtual method, gets the error at the
+  call.
 - A compiled package records inferred relations in its interface. Changing them
   can break callers, as changing a stored borrow does today.
 
