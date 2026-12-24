@@ -403,9 +403,15 @@ quantified for each call (`for<lifetime a>`) is fresh at each call and cannot re
 the environment. An override must accept what its base accepts and promise at least
 what its base promises, with the base's lifetimes held fixed.
 
-Types that may not hold borrows today, such as unique allocations behind an
+Erased types that may not hold borrows today, such as unique allocations behind an
 interface, keep that restriction: their slots must be `static`. Relaxing it is a
 separate decision.
+
+This is only about erased types, whose slots are not in the type. A unique owner of a
+concrete type shows its slots (LC-1), so the checker tracks what it holds, as Rust
+does for `Box`. Today's compiler refuses such an owner before the checker runs. That
+refusal stays until the switch, because the earlier steps accept nothing new, and can
+then be removed.
 
 ### LC-10. Nothing is unknown
 
@@ -791,7 +797,8 @@ These settled parts of the draft before it was accepted.
 2026-12-24, from an independent review of the rules before implementation: LC-1 covers
 every type that contains types, and recursion; LC-5 states when a flow takes effect;
 LC-7 is decided per slot and covers constructors, globals and callable values; LC-8
-says what `[[unsafe_drop_unobserved]]` turns off.
+says what `[[unsafe_drop_unobserved]]` turns off. LC-9's restriction on unique
+allocations is limited to erased types.
 
 ## References
 
