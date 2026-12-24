@@ -473,8 +473,9 @@ The same holds for whole programs. Every route that produces a program runs the
 check on all its bodies: a direct compile, a project build, a build with source or
 compiled packages, and an incremental or cached build. A body counts as checked only
 if this build judged it, or if a stored verdict still applies to exactly that body
-and to everything the verdict depended on. A build that cannot show this for every
-body fails.
+and to everything the verdict depended on. This is counted over the whole linked
+program, packages included, and a build with any body left over fails. A body without
+code counts as checked. The initializers of globals have code and are judged.
 
 A checked reference made from a raw pointer in unsafe code has a lifetime the
 compiler cannot verify. As today, the author of the unsafe code is responsible for
