@@ -465,6 +465,13 @@ Every value has a type, so every flow produces constraints. If the compiler cann
 determine a slot, or a loan's source, the program is rejected. If the cause is a missing case in the
 compiler, that is an internal error, never an acceptance.
 
+The same holds for whole programs. Every route that produces a program runs the
+check on all its bodies: a direct compile, a project build, a build with source or
+compiled packages, and an incremental or cached build. A body counts as checked only
+if this build judged it, or if a stored verdict still applies to exactly that body
+and to everything the verdict depended on. A build that cannot show this for every
+body fails.
+
 A checked reference made from a raw pointer in unsafe code has a lifetime the
 compiler cannot verify. As today, the author of the unsafe code is responsible for
 it.
