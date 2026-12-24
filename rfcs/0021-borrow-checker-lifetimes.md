@@ -409,9 +409,18 @@ separate decision.
 
 This is only about erased types, whose slots are not in the type. A unique owner of a
 concrete type shows its slots (LC-1), so the checker tracks what it holds, as Rust
-does for `Box`. Today's compiler refuses such an owner before the checker runs. That
-refusal stays until the switch, because the earlier steps accept nothing new, and can
-then be removed.
+does for `Box`.
+
+Today's compiler refuses some of these owners before the checker runs:
+
+- a `std::unique_ptr` of a concrete type that holds a borrow (GTI-S2018);
+- an empty `std::optional` of such a type (GTI-S2045);
+- a user class that constructs such a value in its own raw storage (GTI-S2019), although
+  `std::vector` may, because its stores use internal tracked storage.
+
+These refusals stay until the switch, because the earlier steps accept nothing new. They
+are then removed wherever the checker can judge the program. A user's container and a
+standard one must follow the same rule.
 
 ### LC-10. Nothing is unknown
 
