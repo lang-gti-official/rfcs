@@ -1,0 +1,684 @@
+# RFC 0021: Lifetimes in the borrow checker
+
+| Field | Value |
+| --- | --- |
+| Status | draft |
+| Authors | @gti-language-official (with Claude) |
+| Created | 2026-12-24 |
+| Updated | 2026-12-24 |
+| Area | compiler |
+| Proposal | pending |
+| Decision | pending |
+| Implementation | none |
+| Supersedes | none |
+| Superseded by | none |
+
+## Summary
+
+Give every type in a function body its lifetimes back while the borrow checker
+runs, and check every movement of a value with one rule: what the value borrows
+must live as long as the place it moves into needs it.
+
+Today GTI erases lifetimes before it builds types, so the borrow checker tracks
+which borrows each value holds and relies on a separate check for each way a
+borrow can leave: returned, stored, captured, put in an enum, kept by a
+constructor. Combinations nobody wrote a check for are accepted, and some of them
+read freed memory. With lifetimes in the checker's types, all of these become the
+same question, answered by one solver.
+
+Nothing changes in layout, overload choice, generic instantiation or generated
+code. No new syntax is proposed.
+
+The end state is:
+
+- all sound GTI code that compiles today still compiles;
+- programs that compile today but are unsound are rejected;
+- a comparison with `rustc` has no unexplained difference in either direction;
+- the checks this replaces are deleted.
+
+This is a draft. It stands on its own: its baseline is GTI `main` at
+[`97edb4e30`](https://github.com/lang-gti-official/gti/commit/97edb4e30a9b3ecbe63da56c6717ec1a0aba5b2b),
+and it does not inherit decisions from earlier lifetime or container proposals.
+
+## Motivation and goals
+
+### The problem
+
+This program compiles on `main`. `bad` leaves a reference to its own local in the
+caller's vector ([gti#1315](https://github.com/lang-gti-official/gti/issues/1315)):
+
+```gti
+import std.vector;
+enum class V { none, r(int& f) };
+void bad(mut std::vector<V>& e) { int local = 3; e.push_back(V::r(local)); }
+int main() { mut std::vector<V> e{}; bad(e); return 0; }
+```
+
+The same program with a class in place of the enum is rejected (GTI-S2045). The
+rule exists. The check that enforces it looked only at classes.
+
+Other open reports have the same form: a rule GTI already has, missed for one
+combination.
+
+| Report | What escapes | Which combination was missed |
+| --- | --- | --- |
+| [#1315](https://github.com/lang-gti-official/gti/issues/1315) | a borrow of a local | stored in a container, inside an enum |
+| [#1317](https://github.com/lang-gti-official/gti/issues/1317) | borrows of locals | a whole vector of borrowing objects moved into the caller's container |
+| [#1318](https://github.com/lang-gti-official/gti/issues/1318) | a reference to a by-value view parameter | the referent itself holds a borrow |
+| [#1321](https://github.com/lang-gti-official/gti/issues/1321) | a view into storage a destructor changes | stored instead of returned |
+| [#1303](https://github.com/lang-gti-official/gti/issues/1303) | nothing known to be exploitable | two lifetimes swapped inside an enum payload |
+
+Several have fixes in progress. Fixing them one at a time does not end the stream,
+because each new way to move a value needs its own handling.
+
+### Why this happens
+
+- **Types carry no lifetimes in MIR.** `src/compiler/semantic_lifetime_contracts.cpp`
+  opens with "Lifetimes never reach `SemanticType`". Signature contracts survive,
+  as facts such as "the result borrows parameter 1" and "parameter 2 may be stored
+  in parameter 0".
+- **A body is therefore checked by tracking sets of loans** through values and
+  places (`mir_carrier_flow.cpp`), plus separate checks for returned, stored,
+  dispatched, erased, moved and guarded borrows (`mir_declared_stores.cpp`,
+  `mir.cpp`, `mir_program_verifier.cpp`).
+- **When tracking loses a value, a separate decision says whether that is an
+  error.** Some paths still accept
+  ([gti#1190](https://github.com/lang-gti-official/gti/issues/1190)).
+
+`docs/architecture/mir.md` says MIR "assigns a region to every loan and infers the
+outlives relationships between them". The code does not do that today: `region` in
+`mir_loan_liveness.cpp` is a block of statements, and there are no lifetime
+variables or outlives constraints. This proposal would make that sentence true.
+
+The same gap also rejects valid programs. The ownership specification lists many
+limits, and several come from it: a lifetime "cannot travel through a type
+argument", a function cannot return an object whose constructor stored a borrow, a
+reference taken from one part of a two-lifetime object keeps both owners borrowed.
+
+### Goals
+
+1. One rule and one solver decide every borrow that leaves a value, for every type.
+2. A flow the checker cannot type is an error, by construction. There is no
+   "unknown" result to accept.
+3. All sound code that compiles today still compiles.
+4. Agreement with `rustc` is measured automatically, and every difference is
+   explained and recorded.
+5. The replaced checks are removed, so GTI has one borrow checker.
+
+## Non-goals
+
+- New lifetime syntax, or new places where a lifetime must be written.
+- Changing which types are the same type, which overload is selected, what gets
+  instantiated, layout, reflection or generated code.
+- Checking unsafe code. What a raw pointer refers to stays the author's obligation.
+- Checking generic bodies at their definition. They are still checked per concrete
+  instance. See [Unresolved questions](#unresolved-questions).
+- A formal proof of soundness. RFC 0002 covers verification; this proposal gives it
+  a smaller rule to verify.
+
+## Guide-level design
+
+Most users should notice two things: fewer valid programs are rejected, and errors
+name the two lifetimes that disagree.
+
+### Checking one store
+
+```gti
+void keep<lifetime a>(mut std::vector<View<a>>& list, int&<a> x) {
+  list.push_back(View<_>(x));
+}
+```
+
+Inside the checker, `list` has type `vector<View<'a>>` and `View<_>(x)` has type
+`View<'1>`, where `'1` is a fresh lifetime. Building the view requires `'a: '1`,
+read "`'a` lives at least as long as `'1`". Passing it to `push_back` requires
+`'1: 'a`. Both hold with `'1 = 'a`, so the body is accepted.
+
+With a local instead of `x`, `'1` would have to fit inside the local's scope and
+also reach `'a`, which extends past the function. No lifetime does both, so it is
+an error. Nothing in this reasoning mentions a vector, a class or an enum.
+
+### What becomes rejected
+
+These compile on `main`:
+
+```gti
+// A local in the caller's container, inside an enum.
+void bad(mut std::vector<V>& e) { int local = 3; e.push_back(V::r(local)); }
+
+// The payload declares Pair<a, b>, but receives a Pair<b, a>.
+Choice<a, b> wrap<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  return Choice<a, b>::some(make(y, x));
+}
+```
+
+The first becomes GTI-S2045, as the class form is today. The second becomes
+GTI-S2127, as returning the plain `Pair` is today.
+
+### What becomes accepted
+
+These are rejected on `main`, and `rustc` accepts the equivalents:
+
+```gti
+// Only `o` stays borrowed through `f`, so `p` may change (gti#1189).
+Pair<_, _> v{o, p};
+int& f = v.first_ref();
+p = 3;
+return f - 41;
+
+// An object whose constructor stored a borrow can be returned.
+Idx<a> build<lifetime a>(int&<a> x) { return Idx<a>(x); }
+```
+
+### What stays accepted although Rust rejects it
+
+GTI accepts two kinds of sound program that `rustc` 1.99 rejects. Both must keep
+compiling.
+
+```gti
+// 1. No lifetimes are written. GTI learns from the body that `list` keeps `text`,
+//    and callers must keep the owner alive.
+void add(mut std::vector<std::string_view>& list, std::string_view text) {
+  list.push_back(text);
+}
+
+// 2. A borrow returned early on one path does not block a change on the other.
+std::string_view get(bool k) mut {
+  if (k) {
+    std::string_view hit = this.text.view();
+    if (hit.size() > 0u64) { return hit; }
+  }
+  this.text.append("x");
+  return this.text.view();
+}
+```
+
+Changing the owner after `add` while `list` is still used is rejected today and
+stays rejected.
+
+### Errors
+
+Existing codes keep their meaning: GTI-S2017 for a borrow used after its owner
+ended or changed, GTI-S2045 for storing a borrow somewhere it cannot stay, and
+GTI-S2127 for two declared lifetimes that are not related. The message gains the
+path that connects them:
+
+```text
+error[GTI-S2045]: `local` does not live long enough to be kept in `e`.
+  e.push_back(V::r(local));
+                   ^^^^^ borrowed here, for as long as `e` holds it
+note: `e` belongs to the caller, so it outlives this function.
+note: `local` is destroyed when `bad` returns.
+```
+
+This wording is illustrative.
+
+## Semantic rules
+
+`'a` is notation for this document, not GTI syntax.
+
+### LC-1. Lifetime slots
+
+Every type has an ordered list of lifetime slots, possibly empty:
+
+| Type | Slots |
+| --- | --- |
+| `T&`, `mut T&` | its own, then those of `T` |
+| `std::string_view`, `c_string` | one |
+| class, struct or enum | its declared lifetime parameters, one for each stored reference or view whose lifetime is not written, then those of its type arguments |
+| lambda | those of its captures |
+| erased callable (`std::function`, `std::function_ref`, ...) | one for everything its target holds, then those its signature fixes |
+| `std::task<T>` | one for everything the task was started with, then those of `T` |
+| raw pointer | those of the pointee, not checked through the pointer |
+| other types | none |
+
+Slots exist only inside the borrow checker.
+
+### LC-2. A type parameter has one set of slots
+
+Within one declaration, every occurrence of a type parameter `T` stands for the
+same type with the same slots. In `void push_back(T value) mut` of `vector<T>`, the
+element type of the receiver and the type of `value` therefore share their slots.
+
+This is what makes a container safe, and erasure loses it: the instance
+`push_back(View) mut` no longer says that its two `View`s came from the same `T`.
+The compiler must keep that link for signatures, fields, bases and payloads.
+
+### LC-3. One rule for every flow
+
+When a value of type `S` moves into a place of type `D`, `S` must be a subtype of
+`D`: the same erased type, with each pair of slots related by the variance of its
+position (LC-4). The relation is a set of constraints `'x: 'y`.
+
+This applies to every operation that moves or copies a value, with no exceptions
+by kind of type:
+
+| Operation | Flow |
+| --- | --- |
+| initialization, assignment | value into place |
+| argument | value into the parameter's type |
+| call result | the declared result type into the result |
+| `return` | value into the declared result type |
+| construction | argument into parameter; initializer into field or base |
+| enum payload | value into the payload's type |
+| lambda capture | value or borrow into the capture |
+| erased callable, interface conversion | the target's slots into the erased type's slot |
+| async frame | value into the frame slot |
+| control-flow join | each incoming value into the joined one |
+
+Before a call, each lifetime parameter of the callee and each slot of its type
+arguments gets a fresh lifetime. The callee's declared `outlives` requirements and
+its inferred ones (LC-7) are added as constraints.
+
+### LC-4. Variance
+
+A longer borrow may be used where a shorter one is enough, unless something could
+write a shorter one back:
+
+- The slot of `T&` or `mut T&` itself may be shortened.
+- Slots of `T` inside a read-only `T&` may be shortened.
+- Slots of `T` inside a `mut T&` may not change.
+- A class or enum slot takes the strictest variance of its uses in fields, bases
+  and payloads, computed as a fixed point for recursive types.
+- Storage that can be written through a shared reference (`std::ref_cell`,
+  `std::mutex`, atomics) and mutable raw pointers do not allow change.
+- Callable parameters go the opposite way; callable results go the same way.
+- Untyped storage takes its variance from the owning storage capability that
+  declares it. Without such a declaration, no change is allowed.
+- A slot no field uses allows no change.
+
+Without this rule, a `mut std::vector<View<'long>>&` could be passed as a
+`mut std::vector<View<'short>>&`, receive a short view, and be read later as if
+the view were long.
+
+### LC-5. When a loan is live, and what conflicts
+
+A borrow creates a loan. The loan is live at a point if its lifetime reaches a type
+of some variable or value that is still needed there. A later use, a pending
+destructor (LC-8) and a caller's lifetime all count as needing it.
+
+While a loan is live, conflicting access to the borrowed place is an error. The
+place and access rules do not change: disjoint fields, reborrows, two-phase
+borrows and read-only access through a `mut` reference behave as specified today.
+
+The analysis follows control flow. A lifetime that is needed on one path does not
+keep a loan live on a path that cannot reach the need. Example 2 above requires
+this, and it is more precise than the checker in `rustc` 1.99.
+
+### LC-6. Checking a body against its signature
+
+Lifetimes that belong to the caller are fixed inside the body. If the constraints
+need `'b: 'a` and neither the signature's `outlives` clauses nor the bounds implied
+by its types provide it, the body is rejected.
+
+Current elision rules do not change, including the implicit `static` result of a
+function with no borrowing input, and the error for an ambiguous elided result.
+
+### LC-7. Relations that are not written
+
+Today, if a `mut` destination parameter's type names no lifetime, the body may
+store another input there and callers rely on the body. This proposal keeps that
+and makes it exact: the constraints the body needs between its own unwritten input
+lifetimes become part of the function's contract, and callers must satisfy them.
+
+- Only relations between inputs are inferred. A result still follows elision or a
+  written lifetime.
+- If the destination's type names a lifetime, nothing is inferred for it, and a
+  missing relation is an error, as today.
+- Recursive functions take the least fixed point. It exists and is finite, since a
+  signature has finitely many lifetimes.
+- Interface methods, overridable methods, `extern` declarations and calls through
+  callable values have no body to rely on. An unwritten relation there is an error
+  at the store.
+- A compiled package records inferred relations in its interface. Changing them
+  can break callers, as changing a stored borrow does today.
+
+### LC-8. Destructors
+
+Destroying a value needs every slot its destructor may observe, including slots of
+fields and bases it destroys. `[[unsafe_drop_unobserved]]` keeps its meaning: the
+class's own destructor needs none, and its contents are judged by their own
+destructors.
+
+Destroying a value that has a destructor also counts as writing everything the
+value can reach through a `mut` reference it holds. A borrow made through that
+reference cannot outlive the value, whether it is returned or stored
+([gti#1301](https://github.com/lang-gti-official/gti/issues/1301), #1321).
+
+### LC-9. Erased and dispatched calls
+
+An erased callable's slot must cover everything its target holds. A lifetime
+quantified for each call (`for<lifetime a>`) is fresh at each call and cannot reach
+the environment. An override must accept what its base accepts and promise at least
+what its base promises, with the base's lifetimes held fixed.
+
+Types that may not hold borrows today, such as unique allocations behind an
+interface, keep that restriction: their slots must be `static`. Relaxing it is a
+separate decision.
+
+### LC-10. Nothing is unknown
+
+Every value has a type, so every flow produces constraints. If the compiler cannot
+determine a slot, the program is rejected. If the cause is a missing case in the
+compiler, that is an internal error, never an acceptance.
+
+A checked reference made from a raw pointer in unsafe code has a lifetime the
+compiler cannot verify. As today, the author of the unsafe code is responsible for
+it.
+
+### LC-11. Lifetimes stay invisible
+
+Lifetimes never affect layout, overload or specialization choice, instance
+identity, constant evaluation, reflection or generated code. A body is checked once
+for each erased instance, with its lifetimes treated as arbitrary, so the result
+holds for every caller.
+
+## Compiler and tooling design
+
+### Ownership of facts
+
+| Layer | Change |
+| --- | --- |
+| Syntax | none |
+| Semantics | publishes a *lifetime scheme* for each declaration: slots, how each written type maps to them, `outlives` clauses and variance inputs. `SemanticType` stays erased |
+| HIR | carries schemes as declaration metadata, with the origin of each use of a type parameter (LC-2). Instance keys and value types stay erased |
+| MIR | gives each place and value a slot vector beside its erased type, generates constraints, solves them, and places loan ends |
+| Optimizer, LLVM | none. They keep reading erased types, loans and `EndBorrow` |
+| Driver | stores schemes and inferred relations in compiled package interfaces, under a new format version |
+
+Slot vectors live in the checker's side tables, not in MIR types, so MIR's printed
+form and the optimizer do not change.
+
+### The check, per body
+
+1. **Assign slots.** Caller lifetimes for the signature, fresh ones for everything
+   else. Locals need no link to a type parameter, because constraints connect them.
+2. **Generate constraints** from each MIR instruction by the table in LC-3. This is
+   one exhaustive switch over instruction kinds, so a new kind does not compile
+   until its flow is stated.
+3. **Compute what is needed where**, including on failure edges and in cleanup.
+4. **Solve** for the loans that reach each lifetime at each point, following control
+   flow (LC-5).
+5. **Report** conflicts and missing caller relations.
+6. **Place loan ends** for the optimizer from the same result.
+
+The solver's answer can be checked independently at low cost: a small verifier
+confirms that every constraint holds and every live loan was accounted for. Tests
+can corrupt an answer and require that verifier to reject it.
+
+### Diagnostics and editor
+
+Each constraint records the instruction and source span that produced it. An error
+reports the shortest chain of constraints that links the borrow to the requirement.
+The LSP publishes the same diagnostics. Hover may show solved lifetimes later; that
+is not part of this proposal.
+
+### Incremental builds
+
+A body's result depends on its own MIR and on the schemes and inferred relations of
+its callees. Those become part of its cache identity. A body edit that leaves its
+inferred relations unchanged does not affect its callers.
+
+### Comparison with Rust
+
+The comparison is a deliverable and comes first, because it is useful with today's
+checker.
+
+- A generator builds small programs in a neutral form and prints each one as GTI and
+  as Rust. It combines how a value is made (borrow, copy, call, constructor, enum
+  payload, capture), what holds it (reference, view, class, enum, container, nested
+  forms), where it goes (return, field, parameter, container, global), and what then
+  happens to the owner (nothing, write, move, end of scope, destructor).
+- Lifetimes GTI elides or infers (LC-7) are written out in the Rust text. Otherwise
+  the comparison would report GTI's lighter syntax as a difference.
+- Only borrow verdicts are compared. A program either compiler rejects for another
+  reason is discarded, and the discard rate is reported.
+- Programs GTI accepts are also run, so an unsound one can show itself.
+- Each difference is a bug, or an entry in a reviewed list with a reason. An
+  unexplained difference fails the check.
+
+Known reasons for a reviewed entry:
+
+| Reason | Example |
+| --- | --- |
+| GTI is more precise | a borrow returned on only one path (LC-5) |
+| Rust cannot express it | class inheritance and base subobjects; constructor bodies that run on a partly built object; parameter packs |
+| the languages differ | mutable globals, which Rust requires `unsafe` to use |
+
+Where Rust cannot express a construct, the generator uses the closest lowering, such
+as a field for a base class, and marks the pair as approximate. An approximate pair
+can reveal a problem but does not count as agreement.
+
+## Compatibility and migration
+
+### What "all code still compiles" means
+
+Two of the goals can conflict, so the order is fixed:
+
+1. Unsound programs must be rejected, even if they compile today.
+2. Sound programs that compile today must still compile, even if Rust rejects them.
+3. Otherwise, GTI and Rust should agree.
+
+The corpus is every example, the standard library, every test that expects success,
+and an agreed set of downstream projects. For each corpus program the new checker
+rejects, one of these must be recorded:
+
+- the program is unsound, shown by a run that misbehaves or by Rust's rejection plus
+  an explanation;
+- the new checker is wrong, and the switch waits for the fix; or
+- the owner approves the specific incompatibility.
+
+"Rust also rejects it" alone is not enough, because GTI accepts sound programs that
+Rust does not.
+
+### Known risks to existing code
+
+- **Enum payload conditions.** GTI can currently record that a borrow exists only
+  when a given alternative is active. Slots belong to the whole enum, so a program
+  that relies on that precision could be rejected.
+- **Range elements.** GTI knows that a range yields different elements and allows a
+  `mut` reference to each to be stored. The new rules need that fact stated in the
+  range protocol's scheme.
+- **Unchecked bodies become checked**, such as a constructor nothing calls
+  ([gti#1187](https://github.com/lang-gti-official/gti/issues/1187)). Its status is
+  a separate decision, and this proposal does not change it.
+
+### Users and packages
+
+No source change is expected for sound code. Compiled packages must be rebuilt,
+because their interface format changes. An old interface is refused with a clear
+message, never read as having no relations.
+
+This would revise the lifetime sections of `ownership-and-lifetimes.md`, `mir.md`,
+`hir.md` and the "Lifetime Authority" section of `overview.md`. Parametricity and
+erased instance identity are kept.
+
+RFC 0002 is a verification plan and lists replacing the checker as a non-goal; this
+proposal is that separate change. RFC 0003 covers borrowed container elements. If
+this proposal is accepted, the owner should decide which parts of RFC 0003 it makes
+unnecessary.
+
+## Safety and correctness
+
+Invariants:
+
+1. Every MIR operation that moves a value generates its flow constraints.
+2. Every slot is connected to its declaration, or the program is rejected.
+3. Variance is derived from storage, never assumed. The default allows no change.
+4. A caller's lifetimes are fixed in a body, and only declared, implied or exported
+   inferred relations hold between them.
+5. Every solved result passes the independent verifier before code generation.
+
+The most dangerous mistakes are a missing link between uses of a type parameter
+(LC-2) and a variance that is too permissive (LC-4). Both accept unsound programs
+silently. Each needs its own negative tests, and tests that break the rule on
+purpose and require a failure.
+
+Unsafe obligations do not grow. A class that manages untyped storage must have a
+correct storage capability, as today, since its variance now follows from it.
+
+Agreement with Rust is evidence, not proof. The generator covers only the shapes it
+builds, and the two languages can be wrong in the same place.
+
+## Performance and resource costs
+
+There is no runtime cost: no lifetime reaches generated code.
+
+Compile time could go either way, and nothing has been measured. The new check adds
+slots and constraints for each value. It removes the current loan-set tracking and
+several whole-body scans. The control-flow-sensitive solve in LC-5 is the part most
+likely to be expensive on large functions.
+
+Measurements needed before the switch, against the current checker on the same
+machine:
+
+- a full build and a one-line edit of a large application;
+- the time of an editor diagnostic after an edit;
+- one very large function, and one with many loops
+  ([gti#1224](https://github.com/lang-gti-official/gti/issues/1224) is a case where
+  the current checker grows roughly with the cube of the loop count);
+- peak compiler memory;
+- the size of compiled package interfaces.
+
+A material regression needs the owner's explicit acceptance.
+
+## Alternatives and tradeoffs
+
+**Keep fixing holes one at a time.** Cheapest now, and known unsafe programs must be
+fixed this way until the switch. The cost is that each new type or operation can
+reopen the problem, and the number of remaining holes is unknown.
+
+**Share one "may this store keep its borrow?" check.** Moderate work. It would close
+gaps where one kind of type is handled and another is not. It would not fix swapped
+lifetimes, lifetimes lost through type arguments, or gaps in tracking what a value
+holds. Much of it would be deleted if this proposal went ahead.
+
+**Put lifetimes in `SemanticType`.** Then every phase could see them, and every phase
+would have to ignore them correctly for overloads, instances and layout. Keeping
+them in the checker confines that risk.
+
+**Match Rust exactly.** A simpler target and a simpler solver. It would break code
+like `add` and `get` above, or require users to write lifetimes they do not write
+today.
+
+**The tradeoff.** The owner would be accepting a large compiler change and a period
+with two checkers, in exchange for one rule that covers new types and operations
+without new checks.
+
+## Unresolved questions
+
+Decisions for the owner before acceptance:
+
+1. **Unwritten stores (LC-7).** The draft keeps them, so existing code compiles. The
+   alternative follows Rust and requires written lifetimes, which makes signatures
+   complete but breaks code. Recommended: keep them.
+2. **Two checkers during the change.** The plan runs both and compares them before
+   switching. Is that acceptable, given that both must be maintained meanwhile?
+3. **Downstream projects** to include in the corpus.
+4. **Compile-time budget** for the switch.
+
+Technical questions to answer with a prototype:
+
+5. Can the control-flow-sensitive solve stay affordable, or should it run only when a
+   cheaper pass finds a possible error?
+6. How much existing code relies on per-alternative enum conditions?
+7. Which declarations need variance stated explicitly because it cannot be derived
+   from their storage?
+8. How are borrows between parts of an async frame represented?
+
+Deferred:
+
+9. Checking generic bodies once at their definition.
+10. Letting unique allocations behind interfaces hold borrows.
+
+## Implementation plan
+
+Each step ends in something usable. Steps 1 to 4 do not change which programs GTI
+accepts.
+
+1. **Compare with Rust.** Build the generator and run it against today's checker. It
+   finds existing holes at once and shows how many there are and of what kind. This
+   is also the evidence for or against the rest of the plan.
+2. **Lifetime schemes.** Compute slots, variance and type-parameter links for every
+   declaration, including the standard library. Print them and test them directly.
+3. **Prototype.** Constraints and solver for straight-line code, calls, stores, enums
+   and generics. Answer questions 5 to 7. Stop here if the answers are bad.
+4. **Full checker, reporting only.** Cover every MIR operation: closures, erased
+   callables, virtual calls, async, destructors, failure edges and packages. Run it
+   beside the current checker and record every disagreement on the corpus and the
+   generated programs.
+5. **Switch.** When every disagreement is resolved or approved and the measurements
+   are accepted, the new checker decides. Old and new still both run in tests until
+   step 6.
+6. **Delete** what is replaced: loan-set tracking, the declared-store and
+   text-contract checks, the lifetime flow checks in semantics, and the return-origin
+   reconstruction in the program verifier. For scale,
+   `mir_carrier_flow.cpp`, `mir_declared_stores.cpp`, `mir_text_contracts.cpp` and
+   `semantic_lifetime_contracts.cpp` hold about 16,000 lines today. Not all of that
+   goes away.
+
+Until step 5, use-after-free bugs are still fixed in the current checker. Each fix
+adds its programs to the comparison.
+
+Implementation tracking: none yet.
+
+## Validation and release criteria
+
+Before the switch (step 5):
+
+- **Corpus:** every program compiles, or has a recorded outcome as described under
+  [Compatibility and migration](#compatibility-and-migration).
+- **Known holes:** every use-after-free issue filed against the borrow checker, open
+  or closed, is a rejecting test.
+- **Known false rejections:** each limit listed in `ownership-and-lifetimes.md` is
+  retested and either lifted or kept with a reason that is not the checker.
+- **Rust:** no unexplained difference over the generated programs, in either
+  direction. The count, the discard rate and the reviewed list are published.
+- **Rules:** positive and nearby negative tests for each of LC-1 to LC-11, including a
+  user-defined container and no special handling of any `std` name.
+- **Deliberate damage:** removing one constraint, one type-parameter link or one
+  variance rule makes a test fail.
+- **Execution:** accepted programs run at `-O0` and `-O3`, with a memory checker where
+  the platform has one.
+- **Costs:** the measurements above are reported and accepted.
+- **Independent review:** a reviewer derives cases from these rules before reading the
+  implementation.
+
+Before calling the work complete (step 6): the replaced code is gone, and the
+language and architecture documents describe the new model.
+
+Document checks here do not establish any of this.
+
+## Decision record
+
+No design decision yet.
+
+On 2026-12-24 the owner asked for this draft, and asked that it stand alone, start
+from current `main` rather than earlier lifetime decisions, and aim for all code to
+compile and match Rust wherever Rust can express the same thing. That request
+authorizes the draft, not the design.
+
+## References
+
+- [`semantic_lifetime_contracts.cpp`](https://github.com/lang-gti-official/gti/blob/97edb4e30a9b3ecbe63da56c6717ec1a0aba5b2b/src/compiler/semantic_lifetime_contracts.cpp):
+  lifetimes are erased before semantic types.
+- [`mir_carrier_flow.cpp`](https://github.com/lang-gti-official/gti/blob/97edb4e30a9b3ecbe63da56c6717ec1a0aba5b2b/src/compiler/mir_carrier_flow.cpp)
+  and [`mir_declared_stores.cpp`](https://github.com/lang-gti-official/gti/blob/97edb4e30a9b3ecbe63da56c6717ec1a0aba5b2b/src/compiler/mir_declared_stores.cpp):
+  today's loan-set tracking and store checks.
+- [Ownership and lifetimes](https://github.com/lang-gti-official/gti/blob/97edb4e30a9b3ecbe63da56c6717ec1a0aba5b2b/docs/language/ownership-and-lifetimes.md):
+  current rules, elision, unwritten stores and known limits.
+- [Architecture overview](https://github.com/lang-gti-official/gti/blob/97edb4e30a9b3ecbe63da56c6717ec1a0aba5b2b/docs/architecture/overview.md#lifetime-authority):
+  who owns lifetime facts today, and the parametricity rule kept here.
+- [RFC 0002](0002-borrow-checker-verification.md): verification of the borrow checker.
+- [RFC 0003](0003-borrowed-container-elements.md): borrowed container elements, which
+  overlaps in outcome.
+- [Rust reference: subtyping and variance](https://doc.rust-lang.org/reference/subtyping.html):
+  the model for LC-4.
+- [RFC 2094, non-lexical lifetimes](https://rust-lang.github.io/rfcs/2094-nll.html):
+  constraints solved over control flow.
+- [Polonius](https://rust-lang.github.io/polonius/): the control-flow-sensitive
+  analysis LC-5 needs.
+
+The GTI examples were tried with a compiler built from `6f1e479b5` plus the
+warning-only change in [gti#1316](https://github.com/lang-gti-official/gti/pull/1316).
+The Rust comparisons used `rustc` 1.99.0.
