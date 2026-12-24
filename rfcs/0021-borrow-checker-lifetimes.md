@@ -337,7 +337,29 @@ need `'b: 'a` and neither the signature's `outlives` clauses nor the bounds impl
 by its types provide it, the body is rejected.
 
 Current elision rules do not change, including the implicit `static` result of a
-function with no borrowing input, and the error for an ambiguous elided result.
+function with no borrowing input, and the error for an ambiguous elided result. There
+is one exception, for text returned by a method.
+
+An unwritten borrow in a method's result comes from the receiver. Today that holds for
+`int&`, but for `std::string_view` the compiler reads the body and may find another
+parameter instead. Text now follows the same rule as a reference, as in Rust:
+
+```gti
+class Reader {
+public:
+  // Error: the unwritten result borrows `this`, but the body returns `text`.
+  std::string_view view(std::string& text) { return text.view(); }
+
+  // Accepted: the lifetime says where the result comes from.
+  std::string_view<a> named<lifetime a>(std::string&<a> text) { return text.view(); }
+};
+```
+
+The error names the parameter and suggests the written lifetime. The change takes effect
+at the switch, like every other change in what GTI accepts. Today's compiler refuses the
+written form for text (GTI-S2045), in functions as well as methods, so code cannot be
+repaired early unless that is fixed first. Otherwise the switch repairs the affected code
+in the same change.
 
 ### LC-7. Relations that are not written
 
@@ -537,7 +559,9 @@ can reveal a problem but does not count as agreement.
 Two of the goals can conflict, so the order is fixed:
 
 1. Unsound programs must be rejected, even if they compile today.
-2. Sound programs that compile today must still compile, even if Rust rejects them.
+2. Sound programs that compile today must still compile, even if Rust rejects them. The
+   owner has approved one exception: a method that returns another parameter's text must
+   write the lifetime (LC-6).
 3. Otherwise, GTI and Rust should agree.
 
 The corpus is every example, the standard library, every test that expects success,
@@ -815,6 +839,10 @@ The same day the owner answered the four questions the first draft raised:
    slowdown. The numbers in the budget are the authors' proposal to meet that.
 
 These settled parts of the draft before it was accepted.
+
+After acceptance, also on 2026-12-24, the owner decided that an unwritten text result of
+a method follows Rust and borrows the receiver. Methods that return another parameter's
+text must write the lifetime, although they are sound and compile today.
 
 ### Revisions after acceptance
 
