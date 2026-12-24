@@ -403,8 +403,9 @@ need it. Rust's drop check is stricter: it requires every lifetime in the type. 
 conditions make this safe:
 
 - Converting to an erased callable always produces both relations: from the target's
-  held slots to the erased slot, and between each parameter slot of the erased signature
-  and the target's. A slot that is not held still takes part in relations.
+  held slots to the erased slot, and between each parameter and result slot of the
+  erased signature and the target's. A slot that is not held still takes part in
+  relations.
 - Those relations outlast the converted temporary. The checker may forget a variable that
   has ended only after it has kept every relation that passes through it. A target that
   collects its arguments shows why: the argument's lifetime reaches the erased slot
