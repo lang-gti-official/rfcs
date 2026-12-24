@@ -460,7 +460,18 @@ Two of the goals can conflict, so the order is fixed:
 3. Otherwise, GTI and Rust should agree.
 
 The corpus is every example, the standard library, every test that expects success,
-and an agreed set of downstream projects. For each corpus program the new checker
+and three downstream projects chosen by the owner:
+
+| Project | Why it is useful |
+| --- | --- |
+| a desktop code editor, about 21,000 lines of GTI plus the UI framework and libraries it uses | large, actively developed, and built from many packages |
+| the backend of the GTI package registry | a small server program that handles requests |
+| a sudoku program, about 300 lines | small ordinary code |
+
+The comparison pins an exact revision of each. Before it is used as a baseline, each
+must compile with the current checker; that has not been checked yet.
+
+For each corpus program the new checker
 rejects, one of these must be recorded:
 
 - the program is unsound, shown by a run that misbehaves or by Rust's rejection plus
@@ -529,18 +540,41 @@ slots and constraints for each value. It removes the current loan-set tracking a
 several whole-body scans. The control-flow-sensitive solve in LC-5 is the part most
 likely to be expensive on large functions.
 
-Measurements needed before the switch, against the current checker on the same
-machine:
+### Budget
 
-- a full build and a one-line edit of a large application;
-- the time of an editor diagnostic after an edit;
-- one very large function, and one with many loops
-  ([gti#1224](https://github.com/lang-gti-official/gti/issues/1224) is a case where
-  the current checker grows roughly with the cube of the loop count);
-- peak compiler memory;
-- the size of compiled package interfaces.
+The owner accepts that compile times vary and asked for a wide margin that still
+forces a change of course on a significant slowdown. The aim is to be no slower than
+today. The limits below say when work must stop and change direction. All are
+relative to the current checker, measured on the same machine and commit, as the
+median of repeated runs.
 
-A material regression needs the owner's explicit acceptance.
+| Measurement | Change course above | Stop and return to the owner above |
+| --- | --- | --- |
+| full build of any corpus project | 25% slower | 50% slower |
+| build after a one-line edit | 25% slower | 50% slower |
+| editor diagnostics after an edit | 25% and 50 ms slower | 50% and 100 ms slower |
+| peak compiler memory | 25% more | 50% more |
+| time when a function doubles in size | more than 3 times | more than 4 times |
+
+- **Change course** means the next feature waits. The cause is profiled, then either
+  fixed or the approach is changed, for example by running the precise solve only
+  where a cheaper pass finds a possible error (question 3).
+- **Stop** means the plan pauses until the owner decides, with measurements and
+  options.
+- These are proposed numbers, not predictions. The time a function takes when it
+  doubles has its own row because an average hides that problem.
+
+The limits are checked at the end of every implementation step from the prototype on,
+not only before the switch, so a slow design is found while it is cheap to change.
+The size of compiled package interfaces is reported as well.
+
+One large function and one with many loops are always measured
+([gti#1224](https://github.com/lang-gti-official/gti/issues/1224) is a case where the
+current checker grows roughly with the cube of the loop count). If the current checker
+already exceeds the last row for a program, the new one must not be worse.
+
+While both checkers exist, ordinary builds run only the one that decides. The second
+runs in the comparison and in tests, so users do not pay for both.
 
 ## Alternatives and tradeoffs
 
@@ -559,7 +593,7 @@ them in the checker confines that risk.
 
 **Match Rust exactly.** A simpler target and a simpler solver. It would break code
 like `add` and `get` above, or require users to write lifetimes they do not write
-today.
+today. The owner chose to keep such code compiling.
 
 **The tradeoff.** The owner would be accepting a large compiler change and a period
 with two checkers, in exchange for one rule that covers new types and operations
@@ -567,29 +601,23 @@ without new checks.
 
 ## Unresolved questions
 
-Decisions for the owner before acceptance:
-
-1. **Unwritten stores (LC-7).** The draft keeps them, so existing code compiles. The
-   alternative follows Rust and requires written lifetimes, which makes signatures
-   complete but breaks code. Recommended: keep them.
-2. **Two checkers during the change.** The plan runs both and compares them before
-   switching. Is that acceptable, given that both must be maintained meanwhile?
-3. **Downstream projects** to include in the corpus.
-4. **Compile-time budget** for the switch.
+The owner has settled four questions this draft first raised: unwritten stores, two
+checkers during the change, the downstream projects and the compile-time budget. See
+the [Decision record](#decision-record).
 
 Technical questions to answer with a prototype:
 
-5. Can the control-flow-sensitive solve stay affordable, or should it run only when a
-   cheaper pass finds a possible error?
-6. How much existing code relies on per-alternative enum conditions?
-7. Which declarations need variance stated explicitly because it cannot be derived
+1. How much existing code relies on per-alternative enum conditions?
+2. Which declarations need variance stated explicitly because it cannot be derived
    from their storage?
-8. How are borrows between parts of an async frame represented?
+3. Can the control-flow-sensitive solve stay within the budget, or should it run only
+   when a cheaper pass finds a possible error?
+4. How are borrows between parts of an async frame represented?
 
 Deferred:
 
-9. Checking generic bodies once at their definition.
-10. Letting unique allocations behind interfaces hold borrows.
+5. Checking generic bodies once at their definition.
+6. Letting unique allocations behind interfaces hold borrows.
 
 ## Implementation plan
 
@@ -602,7 +630,8 @@ accepts.
 2. **Lifetime schemes.** Compute slots, variance and type-parameter links for every
    declaration, including the standard library. Print them and test them directly.
 3. **Prototype.** Constraints and solver for straight-line code, calls, stores, enums
-   and generics. Answer questions 5 to 7. Stop here if the answers are bad.
+   and generics. Answer questions 1 to 3 and take the first budget measurements. Stop
+   here if the answers are bad.
 4. **Full checker, reporting only.** Cover every MIR operation: closures, erased
    callables, virtual calls, async, destructors, failure edges and packages. Run it
    beside the current checker and record every disagreement on the corpus and the
@@ -640,7 +669,8 @@ Before the switch (step 5):
   variance rule makes a test fail.
 - **Execution:** accepted programs run at `-O0` and `-O3`, with a memory checker where
   the platform has one.
-- **Costs:** the measurements above are reported and accepted.
+- **Costs:** every measurement is within the [budget](#budget), or the owner has
+  accepted the exception.
 - **Independent review:** a reviewer derives cases from these rules before reading the
   implementation.
 
@@ -651,12 +681,25 @@ Document checks here do not establish any of this.
 
 ## Decision record
 
-No design decision yet.
+The design is not accepted.
 
 On 2026-12-24 the owner asked for this draft, and asked that it stand alone, start
 from current `main` rather than earlier lifetime decisions, and aim for all code to
 compile and match Rust wherever Rust can express the same thing. That request
 authorizes the draft, not the design.
+
+The same day the owner answered the four questions the first draft raised:
+
+1. **Unwritten stores (LC-7) stay.** Existing code that stores one parameter in another
+   without writing lifetimes keeps compiling, although Rust rejects it.
+2. **Two checkers during the change are acceptable.**
+3. **Downstream projects:** the code editor, the sudoku program and the package registry
+   backend.
+4. **Compile time may vary.** Set a wide margin that corrects course on a significant
+   slowdown. The numbers in the budget are the authors' proposal to meet that.
+
+These settle parts of the draft. They do not accept the RFC or authorize its
+implementation.
 
 ## References
 
