@@ -602,8 +602,8 @@ form and the optimizer do not change.
 
 ### The check, per body
 
-1. **Assign slots.** Caller lifetimes for the signature, fresh ones for everything
-   else. Locals need no link to a type parameter, because constraints connect them.
+1. **Assign slots.** Caller lifetimes for the signature and for every lifetime
+   written in the body, fresh ones for everything else. Locals need no link to a type parameter, because constraints connect them.
 2. **Generate constraints** from each MIR instruction by the table in LC-3. This is
    one exhaustive switch over instruction kinds, so a new kind does not compile
    until its flow is stated.
