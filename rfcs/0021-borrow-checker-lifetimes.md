@@ -380,15 +380,33 @@ has that reference's lifetime. A cursor that owns what it yields, or yields some
 stored in itself, has no such lifetime, and its elements borrow the cursor as they would
 without the attribute. The author still promises that no element is returned twice.
 
-Which of the two holds is part of the scheme of `operator*() mut`. A lifetime written in
-its result decides it. If none is written, the body does: every return must have the
-lifetime of the stored reference, and none may borrow from the cursor itself. A body that
-the check cannot judge counts as borrowing the cursor. Like the relations in LC-7, this is
-recorded in the interface of a compiled package, and changing it can break callers.
+Which of the two holds is part of the scheme of `operator*() mut`:
 
-A range loop over a fixed array has no cursor class. Each step lends another element of
-the array, so an element that was kept borrows the array and does not conflict with later
-steps. `rustc` accepts the same for `iter_mut()`.
+- A lifetime written in its result decides it. The body is still checked against that
+  lifetime like any other. The attribute excuses one thing there: returning the lifetime
+  of a stored `mut` reference out of a shorter `mut this`.
+- If none is written, the body decides. The answer starts as "borrows the cursor" and
+  changes only when every return is shown to have the lifetime of the stored reference
+  and none to borrow from the cursor itself. A body that the check cannot judge, one
+  that depends on a callee it cannot judge, and one whose answer depends on itself keep
+  the first answer.
+- An element that comes from two stored references, as in a zip, borrows both.
+- Each instance of a generic function uses the scheme of its own cursor type. Where the
+  cursor is only known as an interface, only a written lifetime in the interface's
+  `operator*` can give another answer than "borrows the cursor".
+- The rule is about `operator*() mut`. If the loop selects a read-only `operator*`, that
+  one follows its signature as any other call does, also in a class that has both.
+
+Like the relations in LC-7, the answer is recorded in the interface of a compiled package,
+and changing it can break callers.
+
+A range loop over a fixed array has no cursor class. Each step of the loop, as the compiler
+writes it, lends another element of the array, so an element that was kept borrows the
+array and does not conflict with later steps. Everything else does conflict while it is
+alive: indexing or changing the array in the loop's body, a second loop over the same
+array, and moving or overwriting it. An array that is reached through a stored reference,
+an index or a call keeps today's rule for which place is meant. `rustc` accepts the same
+for `iter_mut()`.
 
 The analysis follows control flow. A lifetime that is needed on one path does not
 keep a loan live on a path that cannot reach the need. Example 2 above requires
