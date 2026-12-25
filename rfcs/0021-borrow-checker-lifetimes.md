@@ -363,7 +363,10 @@ is a decided difference. Still rejected are an argument that moves or destroys t
 receiver, and one whose result is a `mut` borrow of the receiver that is alive at the call,
 also when the receiver is a reference binding. A path through a stored reference or pointer, an
 index, a call, a union member or an enum payload keeps today's order, because an
-argument could change which place it names. MIR has the order the check assumes. An
+argument could change which place it names. An index into a fixed array is the exception,
+if the array itself is reached by a path of the first kind: the index is read before the
+arguments, and an argument can neither move the elements nor change which one is meant, so
+`v[0] += touch(v[0])` is accepted there. MIR has the order the check assumes. An
 argument that still borrows the receiver at the call remains an error, and so does one
 that moves it.
 
