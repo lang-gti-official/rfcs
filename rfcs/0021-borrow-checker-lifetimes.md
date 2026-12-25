@@ -352,14 +352,23 @@ While a loan is live, conflicting access to the borrowed place is an error. The
 place and access rules do not change: disjoint fields, reborrows, two-phase
 borrows and read-only access through a `mut` reference behave as specified today.
 
-One rule about order is new. A call whose receiver needs a `mut` borrow takes that
-borrow after evaluating the arguments, if the receiver's path consists only of a local,
-`this` or a reference binding, and by-value fields of those. This holds for every call
-with a receiver, including operators. A path through a stored reference or pointer, an
+One rule about order is new. A call whose receiver is borrowed, `mut` or read-only,
+takes that borrow after evaluating the arguments, if the receiver's path consists only
+of a local, `this` or a reference binding, and by-value fields of those. This holds for
+every call with a receiver, including operators. `a.show(a.bump(3))` is therefore
+accepted when `bump` is a `mut` method that returns a number. A path through a stored reference or pointer, an
 index, a call, a union member or an enum payload keeps today's order, because an
 argument could change which place it names. MIR has the order the check assumes. An
 argument that still borrows the receiver at the call remains an error, and so does one
 that moves it.
+
+`[[unsafe_disjoint]]` on a cursor class keeps its meaning. In a range loop over such a
+cursor, the element that `operator*() mut` returns borrows the range for the lifetime the
+cursor holds it for, and not the cursor. Moving on, comparing, reaching a later element
+and destroying the cursor therefore do not conflict with an element that was kept.
+Changing, moving, dropping or traversing the range again still does, and so does changing
+the same element through its own binding. Outside range loops the attribute grants
+nothing.
 
 The analysis follows control flow. A lifetime that is needed on one path does not
 keep a loan live on a path that cannot reach the need. Example 2 above requires
@@ -372,7 +381,10 @@ need `'b: 'a` and neither the signature's `outlives` clauses nor the bounds impl
 by its types provide it, the body is rejected.
 
 Current elision rules do not change, including the implicit `static` result of a
-function with no borrowing input, and the error for an ambiguous elided result. What
+function with no borrowing input, and the error for an ambiguous elided result. One case
+is corrected: a lifetime behind a raw pointer parameter counts as an input, as in Rust.
+The text returned by `std::string_view at(std::string_view* item)` lives as long as the
+text that `item` points to, where today it counts as `static`. What
 changes is that the body no longer lengthens an unwritten result: first for text returned
 by a method, then for every lifetime inside a result.
 
@@ -468,7 +480,7 @@ behavior and makes it exact. A body may need one of its input lifetimes to outli
 another that is unwritten. Each such constraint becomes part of the function's contract,
 and callers must satisfy it.
 
-- Only relations between inputs are inferred. A result still follows elision or a
+- Only relations between inputs, or between an input and `static`, are inferred. A result still follows elision or a
   written lifetime.
 - This is decided for each destination slot. A slot whose lifetime is written gets
   nothing inferred, and a missing relation is an error, as today. An elided slot or `_`
@@ -479,7 +491,9 @@ and callers must satisfy it.
 - A constructor's object is an input for this rule. `Ref(int& x) : r(x)` therefore
   records that `x` must outlive the object's unwritten slot, and a second parameter
   the constructor does not store is not held.
-- A flow into a global is not a relation between inputs. The value must be `static`.
+- A flow into a global needs `static`. If the stored lifetime belongs to an input and is
+  not written, the contract records that this input must be `static`, and callers must
+  satisfy it, as today. If it is written, the signature must say `static` itself.
 - Relations are recorded for each erased instance, between individual slots, because
   a generic body can relate slots inside two type arguments.
 - Recursive functions take the least fixed point. It exists and is finite, since a
