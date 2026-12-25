@@ -537,6 +537,10 @@ and callers must satisfy it.
 - A constructor's object is an input for this rule. `Ref(int& x) : r(x)` therefore
   records that `x` must outlive the object's unwritten slot, and a second parameter
   the constructor does not store is not held.
+  The object's slot may also be one the class names: in `class K<lifetime a>`, the
+  constructor `K(int& x)` records that `x` must outlive `a`. If the parameter's own
+  lifetime is written, as in `K<lifetime b>(int&<b> x)`, nothing is inferred, and storing
+  it needs `requires outlives<b, a>`.
 - A flow into a global, or into any other place whose type says `static` (such as a local
   object with a `std::vector<View<static>>` field), needs `static`. If the stored lifetime belongs to an input and is
   not written, the contract records that this input must be `static`, and callers must
