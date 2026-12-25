@@ -172,7 +172,7 @@ Idx<a> build<lifetime a>(int&<a> x) { return Idx<a>(x); }
 
 ### What stays accepted although Rust rejects it
 
-GTI accepts two kinds of sound program that `rustc` 1.99 rejects. Both must keep
+GTI accepts three kinds of sound program that `rustc` 1.99 rejects. All must keep
 compiling.
 
 ```gti
@@ -191,6 +191,10 @@ std::string_view get(bool k) mut {
   this.text.append("x");
   return this.text.view();
 }
+
+// 3. Both methods take `mut` this. The receiver of the outer call is a plain place,
+//    so it is borrowed after the arguments (LC-5).
+this.decode(this.colored(input));
 ```
 
 Changing the owner after `add` while `list` is still used is rejected today and
@@ -326,6 +330,15 @@ While a loan is live, conflicting access to the borrowed place is an error. The
 place and access rules do not change: disjoint fields, reborrows, two-phase
 borrows and read-only access through a `mut` reference behave as specified today.
 
+One rule about order is new. A call whose receiver needs a `mut` borrow takes that
+borrow after evaluating the arguments, if the receiver's path consists only of a local,
+`this` or a reference binding, and by-value fields of those. This holds for every call
+with a receiver, including operators. A path through a stored reference or pointer, an
+index, a call, a union member or an enum payload keeps today's order, because an
+argument could change which place it names. MIR has the order the check assumes. An
+argument that still borrows the receiver at the call remains an error, and so does one
+that moves it.
+
 The analysis follows control flow. A lifetime that is needed on one path does not
 keep a loan live on a path that cannot reach the need. Example 2 above requires
 this, and it is more precise than the checker in `rustc` 1.99.
@@ -337,8 +350,9 @@ need `'b: 'a` and neither the signature's `outlives` clauses nor the bounds impl
 by its types provide it, the body is rejected.
 
 Current elision rules do not change, including the implicit `static` result of a
-function with no borrowing input, and the error for an ambiguous elided result. There
-is one exception, for text returned by a method.
+function with no borrowing input, and the error for an ambiguous elided result. What
+changes is that the body no longer lengthens an unwritten result: first for text returned
+by a method, then for every lifetime inside a result.
 
 An unwritten borrow in a method's result comes from the receiver. Today that holds for
 `int&`, but for `std::string_view` the compiler reads the body and may find another
@@ -360,6 +374,40 @@ at the switch, like every other change in what GTI accepts. Today's compiler ref
 written form for text (GTI-S2045), in functions as well as methods, so code cannot be
 repaired early unless that is fixed first. Otherwise the switch repairs the affected code
 in the same change.
+
+**Lifetimes inside a result.** The same holds for every unwritten lifetime in a result,
+in methods and functions: it is the elided one, not a longer one that the body happens to
+return. As in Rust, the longer one must be written:
+
+```gti
+class Cursor<lifetime a> {
+  mut View<a>&<a> item;
+
+public:
+  // Error: the unwritten lifetime of `View` is the borrow of `this`, and behind `mut&`
+  // the stored one cannot be shortened to it.
+  mut View& current() mut { return this.item; }
+
+  // Accepted.
+  mut View<a>&<this> named() mut { return this.item; }
+};
+```
+
+**The class's own name.** In the result of a method, the name of the enclosing class
+without written lifetimes means the class with this object's lifetimes, as `Self` does in
+Rust. `mut C& f() mut { return this; }` therefore needs no annotation. A reference in
+front of the name still borrows the receiver, and `C<_>` stays elided. The name of a base
+class means this object's base part, so an override that repeats the text of the method it
+overrides also repeats its meaning. A name that is a base twice with different lifetimes
+stays elided.
+
+Only results are read this way. An unwritten lifetime in a parameter stays fresh in every
+call, with relations from LC-7. The same goes by position inside a callable type: whatever
+stands in one of its parameters is fresh, and its result in a method's result is read like
+the method's own. This differs from Rust's `Fn(&Self)` on purpose, so that such a callable
+still accepts any object of the class.
+
+A static method and a function have no object, so there the class name stays elided.
 
 ### LC-7. Relations that are not written
 
@@ -559,6 +607,7 @@ Known reasons for a reviewed entry:
 | GTI is more precise | a borrow returned on only one path (LC-5) |
 | Rust cannot express it | class inheritance and base subobjects; constructor bodies that run on a partly built object; parameter packs |
 | the languages differ | mutable globals, which Rust requires `unsafe` to use |
+| the receiver is borrowed later | `this.decode(this.colored())` with two `mut` methods (LC-5) |
 
 Where Rust cannot express a construct, the generator uses the closest lowering, such
 as a field for a base class, and marks the pair as approximate. An approximate pair
@@ -572,8 +621,8 @@ Two of the goals can conflict, so the order is fixed:
 
 1. Unsound programs must be rejected, even if they compile today.
 2. Sound programs that compile today must still compile, even if Rust rejects them. The
-   owner has approved one exception: a method that returns another parameter's text must
-   write the lifetime (LC-6).
+   owner has approved one exception: a result whose borrow lives longer than elision says
+   must write its lifetime (LC-6).
 3. Otherwise, GTI and Rust should agree.
 
 The corpus is every example, the standard library, every test that expects success,
@@ -856,6 +905,17 @@ After acceptance, also on 2026-12-24, the owner decided that an unwritten text r
 a method follows Rust and borrows the receiver. Methods that return another parameter's
 text must write the lifetime, although they are sound and compile today.
 
+On 2026-12-25 the owner extended that to every unwritten lifetime in a result, of methods
+and functions. The count behind the decision, with the rule for the class's own name:
+in the standard library the two mutable map iterators' `operator*`, and three
+`mutable_span` methods that the own-name rule makes too long; 96 functions in GTI's own
+tests; one function so far in the downstream projects, one of which is not fully counted.
+Virtual methods and files that do not compile alone were left out. The library and the
+tests are repaired with the switch. The downstream function returns text from a text
+parameter, which today's compiler cannot write
+([gti#1382](https://github.com/lang-gti-official/gti/issues/1382)); that must be fixed
+before the switch.
+
 ### Revisions after acceptance
 
 2026-12-24, from an independent review of the rules before implementation: LC-1 covers
@@ -864,6 +924,11 @@ LC-7 is decided per slot and covers constructors, globals and callable values; L
 says what `[[unsafe_drop_unobserved]]` turns off. LC-9's restriction on unique
 allocations is limited to erased types. LC-8 says what destroying an erased
 callable needs, a deliberate difference from Rust.
+
+2026-12-25, during implementation: LC-5 borrows a plain receiver after the arguments, and
+LC-6 reads the names of the class and its bases in a method's result as this object. Both
+keep sound code compiling and were reviewed independently as rules; the pairs that Rust
+rejects because of LC-5 are counted under their own reason in the comparison.
 
 ## References
 
