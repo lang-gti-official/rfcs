@@ -504,7 +504,8 @@ and callers must satisfy it.
 - A constructor's object is an input for this rule. `Ref(int& x) : r(x)` therefore
   records that `x` must outlive the object's unwritten slot, and a second parameter
   the constructor does not store is not held.
-- A flow into a global needs `static`. If the stored lifetime belongs to an input and is
+- A flow into a global, or into any other place whose type says `static` (such as a local
+  object with a `std::vector<View<static>>` field), needs `static`. If the stored lifetime belongs to an input and is
   not written, the contract records that this input must be `static`, and callers must
   satisfy it, as today. If it is written, the signature must say `static` itself.
 - Relations are recorded for each erased instance, between individual slots, because
