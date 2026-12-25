@@ -421,9 +421,10 @@ that reference's lifetime:
   `[[unsafe_drop_unobserved]]` keeps its meaning.
 
 The test applies to the object's own type at the call, not only to the class that declares
-the method. A derived class may add a destructor that the method's body cannot know about. If
-the call does not know the exact type, because the object is reached through a reference to a
-base, it assumes such a destructor exists.
+the method. A derived class may add a destructor that the method's body cannot know about.
+Whenever the object's exact type is not known at the call, such a destructor is assumed. That
+is the case for an object reached through a reference to a base or an interface, or owned
+through a pointer to one. In a generic body the test uses the concrete type of each instance.
 
 With an ordinary receiver, a borrow made through a stored `mut` reference lasts no longer than
 the borrow of `this`.
