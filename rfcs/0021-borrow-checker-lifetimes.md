@@ -289,6 +289,8 @@ its inferred ones (LC-7) are added as constraints.
 type argument is the lifetime of that name, as in Rust. It is not a hint that the check may
 replace. The value must fit it at that point, even if nothing uses the variable afterwards. A
 lifetime that is not written there is fresh, and the flow decides it.
+It binds the type of the expression or the declared variable, not an inferred variable that
+takes the value.
 
 ### LC-4. Variance
 
