@@ -380,6 +380,16 @@ has that reference's lifetime. A cursor that owns what it yields, or yields some
 stored in itself, has no such lifetime, and its elements borrow the cursor as they would
 without the attribute. The author still promises that no element is returned twice.
 
+Which of the two holds is part of the scheme of `operator*() mut`. A lifetime written in
+its result decides it. If none is written, the body does: every return must have the
+lifetime of the stored reference, and none may borrow from the cursor itself. A body that
+the check cannot judge counts as borrowing the cursor. Like the relations in LC-7, this is
+recorded in the interface of a compiled package, and changing it can break callers.
+
+A range loop over a fixed array has no cursor class. Each step lends another element of
+the array, so an element that was kept borrows the array and does not conflict with later
+steps. `rustc` accepts the same for `iter_mut()`.
+
 The analysis follows control flow. A lifetime that is needed on one path does not
 keep a loan live on a path that cannot reach the need. Example 2 above requires
 this, and it is more precise than the checker in `rustc` 1.99.
