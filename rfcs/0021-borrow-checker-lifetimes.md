@@ -285,6 +285,11 @@ Before a call, each lifetime parameter of the callee and each slot of its type
 arguments gets a fresh lifetime. The callee's declared `outlives` requirements and
 its inferred ones (LC-7) are added as constraints.
 
+**Written lifetimes inside a body.** A lifetime written in the type of a local, a cast or a
+type argument is the lifetime of that name, as in Rust. It is not a hint that the check may
+replace. The value must fit it at that point, even if nothing uses the variable afterwards. A
+lifetime that is not written there is fresh, and the flow decides it.
+
 ### LC-4. Variance
 
 A longer borrow may be used where a shorter one is enough, unless something could
