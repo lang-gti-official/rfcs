@@ -315,8 +315,10 @@ write a shorter one back:
 its comparator should still let its keys take a shorter lifetime, so such a class puts no
 limit on `K`. A class stores nothing if it has no fields, no bases, no virtual methods, and no
 static storage that depends on the parameter. This holds for a program's own classes as for
-the library's. Any field, even an integer, brings back "no change". Unsafe code that attaches
-a meaning to a parameter of an empty class must declare a lifetime instead.
+the library's. Any field, even an integer, brings back "no change". An empty class can
+therefore no longer serve as a marker that fixes a parameter. Unsafe code that needs `T` to
+stay fixed says so with a field, `mut T* never = nullptr;`. The language guide and the
+release note of the switch must name this.
 
 - "No limit" is neutral. Another use of the same slot decides, and behind `mut`, writable
   shared storage or a callable's signature the slot stays fixed.
@@ -356,7 +358,10 @@ One rule about order is new. A call whose receiver is borrowed, `mut` or read-on
 takes that borrow after evaluating the arguments, if the receiver's path consists only
 of a local, `this` or a reference binding, and by-value fields of those. This holds for
 every call with a receiver, including operators. `a.show(a.bump(3))` is therefore
-accepted when `bump` is a `mut` method that returns a number. A path through a stored reference or pointer, an
+accepted when `bump` is a `mut` method that returns a number. Rust rejects that call; this
+is a decided difference. Still rejected are an argument that moves or destroys the
+receiver, and one whose result is a `mut` borrow of the receiver that is alive at the call,
+also when the receiver is a reference binding. A path through a stored reference or pointer, an
 index, a call, a union member or an enum payload keeps today's order, because an
 argument could change which place it names. MIR has the order the check assumes. An
 argument that still borrows the receiver at the call remains an error, and so does one
@@ -370,6 +375,11 @@ Changing, moving, dropping or traversing the range again still does, and so does
 the same element through its own binding. Outside range loops the attribute grants
 nothing.
 
+This applies only if the cursor holds the range through a `mut` reference and the element
+has that reference's lifetime. A cursor that owns what it yields, or yields something
+stored in itself, has no such lifetime, and its elements borrow the cursor as they would
+without the attribute. The author still promises that no element is returned twice.
+
 The analysis follows control flow. A lifetime that is needed on one path does not
 keep a loan live on a path that cannot reach the need. Example 2 above requires
 this, and it is more precise than the checker in `rustc` 1.99.
@@ -382,9 +392,12 @@ by its types provide it, the body is rejected.
 
 Current elision rules do not change, including the implicit `static` result of a
 function with no borrowing input, and the error for an ambiguous elided result. One case
-is corrected: a lifetime behind a raw pointer parameter counts as an input, as in Rust.
+is corrected: if no other parameter supplies an input lifetime, one behind a raw pointer
+parameter does.
 The text returned by `std::string_view at(std::string_view* item)` lives as long as the
-text that `item` points to, where today it counts as `static`. What
+text that `item` points to, where today it counts as `static`. Rust always counts such a
+lifetime, and so finds a function with a reference and such a pointer ambiguous. GTI keeps
+tying that result to the reference, which is sound because the body is checked against it. What
 changes is that the body no longer lengthens an unwritten result: first for text returned
 by a method, then for every lifetime inside a result.
 
@@ -499,7 +512,9 @@ and callers must satisfy it.
 - Recursive functions take the least fixed point. It exists and is finite, since a
   signature has finitely many lifetimes.
 - Interface methods, overridable methods and `extern` declarations have no single body
-  to rely on. An unwritten relation there is an error at the store.
+  to rely on. An unwritten relation there, including one to `static`, is an error at the
+  store unless the signature or the root's signature states it. An override may not need
+  more than its root says.
 - A callable value hides which function it holds. A call through one assumes every
   relation this rule could infer between the slots of its signature, so converting a
   function that needs only such relations is allowed, and an unsafe call is rejected.
