@@ -302,7 +302,24 @@ write a shorter one back:
 - Callable parameters go the opposite way; callable results go the same way.
 - Untyped storage takes its variance from the owning storage capability that
   declares it. Without such a declaration, no change is allowed.
-- A slot no field uses allows no change.
+- A lifetime a class declares itself, and that no field uses, allows no change.
+- A slot that arrives through a type parameter puts no limit when the class stores nothing.
+  See below.
+
+**Classes that store nothing.** `std::less<K>` names `K` and holds no `K`. A map that stores
+its comparator should still let its keys take a shorter lifetime, so such a class puts no
+limit on `K`. A class stores nothing if it has no fields, no bases, no virtual methods, and no
+static storage that depends on the parameter. This holds for a program's own classes as for
+the library's. Any field, even an integer, brings back "no change". Unsafe code that attaches
+a meaning to a parameter of an empty class must declare a lifetime instead.
+
+- "No limit" is neutral. Another use of the same slot decides, and behind `mut`, writable
+  shared storage or a callable's signature the slot stays fixed.
+- The input of a computed type allows no change, even if it is an empty class. A type that a
+  class exports with its parameter, and that is named through the class, is a computed type.
+
+Rust does not have the case: it refuses a type parameter that nothing uses, and its maps do
+not carry one in the hasher.
 
 Without this rule, a `mut std::vector<View<'long>>&` could be passed as a
 `mut std::vector<View<'short>>&`, receive a short view, and be read later as if
