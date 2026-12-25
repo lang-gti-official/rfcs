@@ -398,8 +398,8 @@ without written lifetimes means the class with this object's lifetimes, as `Self
 Rust. `mut C& f() mut { return this; }` therefore needs no annotation. A reference in
 front of the name still borrows the receiver, and `C<_>` stays elided. The name of a base
 class means this object's base part, so an override that repeats the text of the method it
-overrides also repeats its meaning. A name that is a base twice with different lifetimes
-stays elided.
+overrides also repeats its meaning. A generic base must be named with the type arguments
+it has there. A name that is a base twice with different lifetimes stays elided.
 
 Only results are read this way. An unwritten lifetime in a parameter stays fresh in every
 call, with relations from LC-7. The same goes by position inside a callable type: whatever
@@ -407,7 +407,14 @@ stands in one of its parameters is fresh, and its result in a method's result is
 the method's own. This differs from Rust's `Fn(&Self)` on purpose, so that such a callable
 still accepts any object of the class.
 
-A static method and a function have no object, so there the class name stays elided.
+A static method and a function have no object, so there the class name stays elided. So it
+does in a function of a conformance block and in a result written as `auto`.
+
+**Consumed objects.** A method with an `&&` receiver owns its object, as a method taking
+`self` does in Rust. It may return a borrow made through a reference the object stores, for
+that reference's lifetime, unless the object's destructor may use the reference (LC-8). With
+an ordinary receiver, a borrow made through a stored `mut` reference lasts no longer than the
+borrow of `this`.
 
 ### LC-7. Relations that are not written
 
@@ -913,7 +920,7 @@ tests; one function so far in the downstream projects, one of which is not fully
 Virtual methods and files that do not compile alone were left out. The library and the
 tests are repaired with the switch. The downstream function returns text from a text
 parameter, which today's compiler cannot write
-([gti#1382](https://github.com/lang-gti-official/gti/issues/1382)); that must be fixed
+([gti#1372](https://github.com/lang-gti-official/gti/issues/1372)); that must be fixed
 before the switch.
 
 ### Revisions after acceptance
