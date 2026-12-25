@@ -412,9 +412,27 @@ does in a function of a conformance block and in a result written as `auto`.
 
 **Consumed objects.** A method with an `&&` receiver owns its object, as a method taking
 `self` does in Rust. It may return a borrow made through a reference the object stores, for
-that reference's lifetime, unless the object's destructor may use the reference (LC-8). With
-an ordinary receiver, a borrow made through a stored `mut` reference lasts no longer than the
-borrow of `this`.
+that reference's lifetime:
+
+- Through a stored read-only reference, always, because the reference is copied out.
+- Through a stored `mut` reference, only if no destructor of the object may use that
+  reference. As in LC-8, any user-written destructor of the class, a base or a field whose
+  type has that lifetime counts. The destructor's body is not examined;
+  `[[unsafe_drop_unobserved]]` keeps its meaning.
+
+The test applies to the object's own type at the call, not only to the class that declares
+the method. A derived class may add a destructor that the method's body cannot know about. If
+the call does not know the exact type, because the object is reached through a reference to a
+base, it assumes such a destructor exists.
+
+With an ordinary receiver, a borrow made through a stored `mut` reference lasts no longer than
+the borrow of `this`.
+
+**Callables inside callables.** The rules above follow the position in the outer type. In a
+returned `std::function<std::function<Out(Out)>(Out)>`, both results named `Out` are therefore
+this object's, not the inner parameter's. A callable that is itself a parameter and takes no
+borrow has the `static` result every function without a borrowing input has. Written lifetimes
+say anything else.
 
 ### LC-7. Relations that are not written
 
