@@ -618,6 +618,25 @@ These refusals stay until the switch, because the earlier steps accept nothing n
 are then removed wherever the checker can judge the program. A user's container and a
 standard one must follow the same rule.
 
+**Erased references.** `std::erase_ref` and `std::erase_mut` make a reference that doesn't show the type of
+its object. It has one lifetime, its own. Every lifetime inside the object must outlive
+it, and no lifetime of a restored object may outlive it. So nothing read through it
+lives too long.
+
+Storing is different. The erased reference doesn't show what its object holds, so a
+borrow stored through the restored object would never reach the owner. To allow it, the
+check would have to know which object is meant, and a signature doesn't say that: a
+function can return any erased reference with the right lifetime. Restoring is therefore
+rejected as unsupported when a borrow could be stored through the result:
+
+- with `std::restore_mut`, if the type holds a borrow;
+- with `std::restore_ref`, if the type has a lifetime that may not be shortened (LC-4),
+  such as the one in `std::ref_cell<std::string_view>`.
+
+All other types can be restored. This holds for each instance of a generic function, and
+an `unsafe` function is no exception. Rust accepts more here: it leaves the store to the
+author of the `unsafe` block.
+
 ### LC-10. Nothing is unknown
 
 Every value has a type, so every flow produces constraints. If the compiler cannot
