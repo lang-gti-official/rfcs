@@ -5,7 +5,7 @@
 | Status | accepted |
 | Authors | @gti-language-official (with Claude) |
 | Created | 2026-12-24 |
-| Updated | 2026-12-24 |
+| Updated | 2026-12-26 |
 | Area | compiler |
 | Proposal | https://github.com/lang-gti-official/rfcs/pull/23 |
 | Decision | https://github.com/lang-gti-official/rfcs/pull/23#issuecomment-8025955369 |
@@ -358,7 +358,7 @@ borrows and read-only access through a `mut` reference behave as specified today
 
 One rule about order is new. A call whose receiver is borrowed, `mut` or read-only,
 takes that borrow after evaluating the arguments, if the receiver's path consists only
-of a local, `this` or a reference binding, and by-value fields of those. This holds for
+of a local, a global, `this` or a reference binding, and by-value fields of those. This holds for
 every call with a receiver, including operators. `a.show(a.bump(3))` is therefore
 accepted when `bump` is a `mut` method that returns a number. Rust rejects that call; this
 is a decided difference. Still rejected are an argument that moves or destroys the
@@ -515,6 +515,25 @@ this object's, not the inner parameter's. A callable that is itself a parameter 
 borrow has the `static` result every function without a borrowing input has. Written lifetimes
 say anything else.
 
+**Closures.** For an unwritten result the body determines which arguments and
+captures supply a borrow. Returning a variable captured by reference keeps a loan
+of that variable. A caller must meet the resulting lifetime even when there is
+only one input or the closure takes no arguments. Converting the closure to a
+callable requires proving the result and any stores against the promised signature.
+
+**Tasks.** The task of an async function or closure borrows the inputs, including
+the closure. For a task in a covariant result position of a callable signature or
+an interface type argument, an unwritten task lifetime is fresh at each call.
+The receiver borrow and the call inputs flow into it. In an invariant position
+the object's lifetime applies. A written lifetime always binds. These rules
+concern the task's own slot. The awaited type follows the usual result rules.
+
+Check each method body against its own signature, then compare each override
+with every interface it implements. It may promise a longer lifetime. Preserve
+the distinction between written and per-call task lifetimes through conversions,
+assignments, fields, type arguments and deduction. A per-call promise cannot
+become a written longer one by passing through another callable.
+
 ### LC-7. Relations that are not written
 
 Today, if a `mut` destination parameter's type names no lifetime, the body may
@@ -568,6 +587,15 @@ and callers must satisfy it.
   can break callers, as changing a stored borrow does today.
 
 ### LC-8. Destructors
+
+In a program with `main`, namespace globals, static fields and static locals
+live through program termination. Their destructors do not run on exit.
+An immutable global may therefore lend for `static`. Mutable globals and
+`thread_local` storage cannot. A thread can end while the program continues.
+Ordinary locals of `main` and thread-local values keep their cleanup rules.
+Warn when a global's cleanup would be lost. The class attribute
+`[[releases_memory_only]]` affects only this warning and confers no lifetime,
+aliasing or cleanup permission.
 
 Destroying a value needs every slot its destructor may observe, including slots of
 fields and bases it destroys. `[[unsafe_drop_unobserved]]` keeps its meaning: the
@@ -661,7 +689,8 @@ code counts as checked. The initializers of globals have code and are judged.
 
 A checked reference made from a raw pointer in unsafe code has a lifetime the
 compiler cannot verify. As today, the author of the unsafe code is responsible for
-it.
+it. Copying bytes in unsafe code carries the same obligation to preserve the
+validity, lifetimes and ownership of every value reconstructed from those bytes.
 
 ### LC-11. Lifetimes stay invisible
 
@@ -972,9 +1001,16 @@ set them on 2026-12-24.
    rejection is listed with its reason.
 5. **Speed.** Every measurement is within the [budget](#budget): past 25% the design is
    reworked, past 50% the owner decides.
-6. **Time side by side.** Both checkers run on all new work for two weeks and every
-   disagreement is explained. If a new unsafe accepted program is found, the two weeks
-   start again.
+6. **Side-by-side replay.** Run both checkers on the same switch candidate and
+   a recorded inventory of the corpus, generated comparisons, standard library,
+   examples, downstream projects and all new work through the switch. Cover direct
+   and project builds, compiled dependencies, incremental edits and the editor.
+   Record compiler, library, source, target and test-tool identities, whole-program
+   and body verdicts, and the explanation for each difference in either direction.
+   Skips, missing verdicts, incomplete lowering, timeouts and crashes provide no
+   evidence of a correct rejection. Repair unsafe acceptances and replay the
+   comparison on the corrected candidate. Reconcile intervening changes before
+   switching. No disagreement may remain unexplained.
 
 Unwritten stores (LC-7) have no direct Rust equivalent. They are compared with a Rust
 program that writes the inferred lifetimes, and accepted ones also run under a memory
@@ -1009,6 +1045,13 @@ language and architecture documents describe the new model.
 Document checks here do not establish any of this.
 
 ## Decision record
+
+On 2026-12-26 the owner waived the original two-week waiting period before
+step 5 and authorized the switch once the six gates hold. Gate 6 now uses a
+reproducible comparison through the switch. The post-switch comparison period
+and separate retirement in step 6 remain. The owner also chose to keep program
+globals alive through exit and to limit `[[releases_memory_only]]` to the warning
+described in LC-8.
 
 **Accepted by the owner on 2026-12-24.** The owner directed that this proposal be
 implemented, subject to the six gates in
