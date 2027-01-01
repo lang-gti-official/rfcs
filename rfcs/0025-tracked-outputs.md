@@ -7,7 +7,7 @@
 | Created | 2027-01-01 |
 | Updated | 2027-01-01 |
 | Area | tooling |
-| Proposal | pending |
+| Proposal | https://github.com/lang-gti-official/rfcs/pull/27 |
 | Decision | pending |
 | Implementation | none |
 | Supersedes | none |
@@ -97,3 +97,5 @@ Should the first implementation accept only one file per producer? How should re
 - [Current driver](https://github.com/lang-gti-official/gti/blob/2aae5d9c2/docs/architecture/build-and-driver.md#approved-package-build-scripts), [output parser](https://github.com/lang-gti-official/gti/blob/2aae5d9c2/src/driver/build_script.cpp#L383), [failure transcript](https://github.com/lang-gti-official/gti/blob/2aae5d9c2/tests/project/build_script_explicit_output_errors/test.transcript) and [tracked macro reads](0018-macro-file-input.md)
 - [Umbrella proposal and paired acceptance projects](https://github.com/lang-gti-official/rfcs/pull/24)
 - [Frontend semantic authority](https://github.com/lang-gti-official/gti/blob/2aae5d9c2/docs/decisions/001-frontend-semantic-authority.md) and [LSP authority](https://github.com/lang-gti-official/gti/blob/2aae5d9c2/docs/decisions/005-lsp-compiler-semantics.md)
+- [Declared function attributes and scoped contract discovery](https://github.com/lang-gti-official/rfcs/pull/25)
+- [Checked declaration generation across environments](https://github.com/lang-gti-official/rfcs/pull/26)
