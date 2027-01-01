@@ -1,0 +1,195 @@
+# RFC 0022: Named compilation environments and explicit build controls
+
+| Field | Value |
+| --- | --- |
+| Status | draft |
+| Authors | @gti-language-official |
+| Created | 2027-01-01 |
+| Updated | 2027-01-01 |
+| Area | tooling |
+| Proposal | pending |
+| Decision | pending |
+| Implementation | none |
+| Supersedes | none |
+| Superseded by | none |
+
+## Summary
+
+Add optional named presets to the GTI project driver. A preset selects an existing executable target and additive features. A target can constrain its entire dependency graph through a named policy. Both named and explicit invocations resolve to the same checked build plan. Existing projects need no environment declarations.
+
+This draft requests feedback on the build model. All new keys and switches below are proposals. The final section of the plan describes a possible distributed UI experiment, with separate review for any language changes.
+
+## Motivation and goals
+
+A desktop client and a service can both run on the same development machine, with the same optimization settings, while only the service should link a database adapter. A third tool might legitimately need that adapter too. Let application authors express these choices without teaching the compiler that a database belongs to a server.
+
+GTI already has executable roots, a machine target, profiles, project dependencies, program-wide configuration flags and direct compilation. The driver composes project flags for analysis. A source directive can undefine a flag. A flag is therefore a useful switch but an unreliable authority for enforcing a dependency boundary.
+
+Goals are reproducible selection, early diagnostics for indirect dependencies, an explicit interface for framework tools, and continued use of small independent packages.
+
+## Non-goals
+
+No new keywords, reserved role names, automatic source partitioning, implicit network calls, runtime permission system or framework dependency. No change to ownership, visibility or module lookup semantics. No requirement to adopt presets, publish new package metadata or build every role in development.
+
+## Guide-level design
+
+Keep four independent choices. A project target selects an entry point. The machine target selects the platform. A profile selects build settings. Features add functionality. An environment gives a frequently used combination a name. The target carries any mandatory restrictions.
+
+Example manifest excerpt with proposed optional dependencies, features, policies and environments.
+
+```toml
+[dependencies]
+models = { path = "../models" }
+ui = { path = "../ui", optional = true }
+db = { path = "../db", optional = true }
+
+[features.ui]
+dependencies = ["ui"]
+
+[features.storage]
+dependencies = ["db"]
+
+[features.trace]
+defines = ["APP_TRACE"]
+
+[policies.interactive]
+allow = ["windowing"]
+
+[policies.service]
+allow = ["database"]
+
+[targets.app]
+kind = "executable"
+root = "src/app.gti"
+policy = "interactive"
+
+[targets.api]
+kind = "executable"
+root = "src/api.gti"
+policy = "service"
+
+[environments.desktop]
+target = "app"
+features = ["ui"]
+
+[environments.server]
+target = "api"
+features = ["storage"]
+```
+
+The UI package declares `requires-capabilities = ["windowing"]` under its own `[package]`. The database adapter declares `["database"]`. Neither needs the consumer's role names. The models package needs neither capability.
+
+These proposed pairs must produce equivalent effective plans given identical other inputs.
+
+```sh
+gti build --environment desktop --feature trace
+gti build app --feature ui --feature trace
+
+gti build --environment server
+gti build api --feature storage
+```
+
+For a project without features or policies, keep using `gti build app`. For one-off source configuration keep `-D APP_TRACE` and the existing conditional syntax.
+
+```gti
+#if defined(APP_TRACE)
+  trace_request();
+#endif
+```
+
+Setting the flag alone never enables a dependency. Features can select dependencies and seed flags together. No compilation step implicitly defines DESKTOP or SERVER.
+
+Propose `gti build --environment desktop --plan-json` to print a versioned read-only plan before compilation. Include the expanded explicit invocation, selected package and project target, platform, profile, sorted features, flags and their origins, active edges, policy, requirements and reasons. Separate diagnostic provenance from identity. No process environment dump or credentials. The output is for inspection. Re-resolve inputs on build instead of trusting an edited plan.
+
+## Semantic rules
+
+1. Select one project target by the existing mechanism or through one package-local environment. Reject conflicting selectors, repeated environments, missing targets, unknown names and duplicate definitions. No inheritance or implicit role selection. Profiles and machine targets remain independently selectable.
+2. Union preset and explicit feature names. Order and repetition have no effect. Version one scopes selectable features to the root package. Each feature adds direct optional aliases and/or ordinary configuration flags. Validate alias references. Required edges remain active. No negative features, automatic defaults, forwarding or cross-root unification. Dependency packages retain their ordinary required edges. Reject an attempt to select a dependency's private feature.
+3. Resolve the active edges, including transitive required dependencies, per invocation. Check every active edge even if no symbol is ultimately linked. Inactive optional aliases cannot be imported, contribute defines or schedule build work. An activated alias is available only at its declaring package boundary. Preserve the lockfile's pinned identities across role switches. Resolve the union for locking and validate the selected subset for building. Report incompatible lock constraints during resolution.
+4. For a target with a policy, every declared requirement in its active artifact graph must occur in the allow set. An empty set permits no declared requirements. Without a policy retain unrestricted builds. Labels are exact case-sensitive strings. No inference from package names. Attach restrictions to the project target so explicit selection, feature additions and source flags cannot relax them. A package may require capabilities but cannot grant them.
+5. Evaluate policy before executing selected package build scripts. Include native dependencies represented by package edges. Keep host build tools in a separate graph governed by existing build approvals. Report host edges separately. Undeclared native behavior, filesystem access, network access and hostile build scripts are outside this guarantee.
+6. Add feature defines to the initial program flags using existing flag semantics. Subsequent source directives affect source selection only. Reject generated imports through inactive aliases using normal module validation. Keep direct single-file mode independent of manifest policy and reject project-only switches there.
+7. Apply the same resolver to build, check, run, test and editor analysis for a selected target. A test targeting a restricted program inherits its policy. A separate test executable follows its own target policy. A proposed `--all-environments` enumerates presets in stable order with independent plans and output locations. Preserve existing `--all` target enumeration with no preset features. A target that needs optional imports should guard those imports or use required dependencies in its own package. Diagnose missing features with the activating preset or feature name.
+
+For example, `gti build app --feature ui --feature storage` fails even though both features exist. An indirect violation should identify the shortest offending path with lexical tie breaking.
+
+```text
+target app (policy interactive) excludes capability database
+app -> models -> persistence -> db
+db requires database at ../db/gti.toml
+move persistence behind an optional edge or review the target policy
+```
+
+Here the hypothetical models package gained a required persistence edge. Removing the direct db feature alone cannot fix this path.
+
+## Compiler and tooling design
+
+Extend manifest parsing and the shared project resolver. Keep the selection request and resolved result typed and immutable. Expose the same result through project facts and the inspection command. Resolve and validate the graph before frontend loading. The frontend receives existing source roots and configuration flags. Preserve ADR 024 interface authority, ordinary type checking and ownership analysis. LLVM consumes the normal checked program. No backend-specific environment logic, new ABI or C++ work is required.
+
+Use separate output paths for distinct effective plans. Include the active graph, flags, target, policy facts, profile, toolchain and existing input identities in validation keys. Recheck changed policies even on a code cache hit. Reuse existing code artifacts only when all effective compilation inputs match. Names alone must never key reuse. Preserve tracked macro inputs under RFC 0018. Record selection and provenance in build reports.
+
+The LSP selects one plan per analysis context, shows the active preset or explicit selection and invalidates affected snapshots when the effective inputs change. A shared file can be checked in multiple contexts. Label diagnostics by context and avoid merging feature sets. Offer the dependency chain and manifest locations for rejected imports.
+
+## Compatibility and migration
+
+Existing manifests retain existing behavior. Start with separate packages, or name a target without adding features. Move role-specific dependencies behind optional edges, then opt targets into policy after auditing their dependencies. An older driver must reject unsupported manifest keys or require a new manifest version before publishing packages that rely on enforcement. Decide that version gate before implementation.
+
+## Safety and correctness
+
+Policies constrain declared dependency graphs. Unlabelled packages can still contain sensitive code. Do not store secrets in application sources, feature values or plans. Keep credentials on the service and authenticate and authorize each remote request independently. Treat remote data as untrusted. Direct builds and modified manifests remain under the control of the person building them. A release process should verify the selected target and policy in its build report.
+
+## Performance and resource costs
+
+Expect additional resolution and diagnostic state per selected graph. A traversal can collect requirements and predecessor paths in linear graph time after ordering edges. Whole-program flags can force recompilation of shared modules. Avoid enumerating the power set of features. No runtime dispatch, allocation or binary payload is required for a preset itself. No measurements yet.
+
+Compare clean and incremental wall time, peak memory, reused units, artifact bytes and dependency counts for explicit versus preset builds, a two-role build, a shared edit and a role-only edit. Record revision, hardware, commands and cache state. Check that an inactive adapter contributes no linked code or build steps.
+
+## Alternatives and tradeoffs
+
+- Separate packages and workspaces give strong direct dependency separation today. Prefer them for simple products. They require an additional graph check for a transitive exclusion.
+- Cargo-style additive features compose well. Combining roles through feature union alone can accidentally include both dependency sets. Here each root resolves independently.
+- Role attributes on declarations could improve local diagnostics but couple libraries to application vocabulary and introduce questions about generics, overload selection and reflection. Defer until a package-level example fails.
+- A preset-only policy is shorter to write but can disappear during explicit builds. A target-bound policy costs an extra manifest reference and makes both paths agree.
+- A separate external orchestrator is useful for experiments. It would need to keep the driver and LSP in sync independently.
+
+## Unresolved questions
+
+- Should the first version ship only presets and features while capability labels are trialled in an external graph checker?
+- Should a strict mode require packages to explicitly declare an empty requirement set? How should applications classify legacy dependencies without forking them?
+- Is a workspace-wide label registry worth the extra coordination to catch misspellings?
+- Should a later version support dependency feature forwarding, target-required features or multiple policies for a shared root? Require a concrete use case and specify unification first.
+- Which manifest version and inspection schema should tooling negotiate?
+
+## Implementation plan
+
+1. Establish the baseline with separate packages and ordinary flags. Capture explicit build inputs and dependency paths in a fixture.
+2. Introduce optional aliases, root features and the shared resolver. Add named expansion and plan inspection. Demonstrate equivalence before adding policy.
+3. Add target policies and transitive checks including native and host edge classification. Integrate reports, LSP selection, caching and isolated multi-build outputs.
+4. Exercise the model in a separate framework prototype. Start with two native executables, shared owned request and response types, typed JSON, explicit async calls and a hand-registered set of native components. Keep server actions distinct from components that produce data describing a view.
+5. Test one server-side marketplace layout change against an unchanged desktop executable. Preserve keyed local focus and state. Reject unknown component identifiers safely, handle offline errors and require a client update for new native code. Version the protocol separately from the compiler. Evaluate generated bindings, reflection, streaming and deployment in follow-up proposals only if the prototype demonstrates a gap.
+
+## Validation and release criteria
+
+- Check existing packages, direct compilation, profiles, machine targets and `--all` against the baseline. Confirm no new declarations are required.
+- Compare normalized plans and linked inputs for each example pair. Switch server to desktop and back on a single machine, then repeat concurrently. Verify stable locks and separate outputs.
+- Reject unknown names, conflicting selectors, inactive imports, direct and transitive policy violations, generated forbidden imports and attempts to override policy through defines. Verify rejection precedes package scripts.
+- Exercise stale caches after editing a policy, dependency manifest, feature or profile. Compare CLI and LSP diagnostics for each context. Verify a distinct CLI tool can opt into database access without changing the database package.
+- Publish timings, migration examples and canonical driver and tooling documentation with implementation evidence. Framework experiments are independent of compiler release approval.
+
+## Decision record
+
+| Date | Standing | Direction and rationale |
+| --- | --- | --- |
+| 2027-01-01 | Requested design goal | Preserve low-level build controls while adding a convenient named interface. Keep application concepts out of GTI. |
+| 2027-01-01 | Proposed | Expand presets into explicit selections through one resolver so tools can explain and reproduce builds. |
+| 2027-01-01 | Proposed | Keep features additive and scope selection to one root to prevent accidental cross-role unification. |
+| 2027-01-01 | Proposed | Bind policy to targets and requirements to packages so libraries remain reusable and explicit builds enforce the same checks. |
+| 2027-01-01 | Deferred for evidence | Revisit declaration attributes and framework-specific code generation after a two-program prototype. |
+
+No owner acceptance or implementation is recorded. Append dated review links and rationale as decisions change.
+
+## References
+
+- GTI [programs and targets](https://github.com/lang-gti-official/gti/blob/d7d56b750/docs/language/programs-and-targets.md), [driver](https://github.com/lang-gti-official/gti/blob/d7d56b750/docs/architecture/build-and-driver.md) and [conditional compilation history](https://github.com/lang-gti-official/gti/blob/d7d56b750/docs/plans/archive/conditional-compilation.md)
+- [ADR 024](https://github.com/lang-gti-official/gti/blob/d7d56b750/docs/decisions/024-source-module-interfaces.md), [project facts implementation](https://github.com/lang-gti-official/gti/blob/d7d56b750/src/driver/project_facts.cpp), [LSP coverage](https://github.com/lang-gti-official/gti/blob/d7d56b750/tests/lsp_project_facts_test.py) and [RFC 0018](0018-macro-file-input.md)
+- Cargo [features](https://doc.rust-lang.org/cargo/reference/features.html), [workspaces](https://doc.rust-lang.org/cargo/reference/workspaces.html) and [profiles](https://doc.rust-lang.org/cargo/reference/profiles.html)
