@@ -7,7 +7,7 @@
 | Created | 2027-01-01 |
 | Updated | 2027-01-01 |
 | Area | language |
-| Proposal | pending |
+| Proposal | https://github.com/lang-gti-official/rfcs/pull/26 |
 | Decision | pending |
 | Implementation | none |
 | Supersedes | none |
@@ -108,3 +108,5 @@ Should the initial result use typed declaration builders or parsed token templat
 - [Parameter-driven input](https://github.com/lang-gti-official/rfcs/pull/19) and [native reuse](https://github.com/lang-gti-official/rfcs/pull/21)
 - [Umbrella proposal and paired acceptance projects](https://github.com/lang-gti-official/rfcs/pull/24)
 - [Frontend semantic authority](https://github.com/lang-gti-official/gti/blob/2aae5d9c2/docs/decisions/001-frontend-semantic-authority.md) and [LSP authority](https://github.com/lang-gti-official/gti/blob/2aae5d9c2/docs/decisions/005-lsp-compiler-semantics.md)
+- [Declared function attributes and scoped contract discovery](https://github.com/lang-gti-official/rfcs/pull/25)
+- [Tracked generated build outputs](https://github.com/lang-gti-official/rfcs/pull/27)
