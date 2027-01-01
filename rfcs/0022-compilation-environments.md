@@ -17,7 +17,7 @@
 
 Add optional named presets to the GTI project driver. A preset selects an existing executable target and additive features. A new `[[environment(...)]]` attribute makes declaration availability visible to readers and enforceable by the frontend. The target supplies the same environment identity through both interfaces. A target can constrain its entire dependency graph through a named policy. Both named and explicit invocations resolve to the same checked build plan. Existing projects need no environment declarations.
 
-This draft requests feedback on the build model and source-level boundaries. All new keys and switches below are proposals. The final section of the plan describes a possible distributed UI experiment, with separate review for any language changes.
+This draft requests feedback on the build model and source-level boundaries. All new keys and switches below are proposals. This document also tracks the end-to-end goal. The companion drafts have independent review and implementation decisions. Both integration projects below must pass before claiming the complete design works.
 
 ## Motivation and goals
 
@@ -28,6 +28,29 @@ GTI already has executable roots, a machine target, profiles, project dependenci
 A reader reviewing a mixed module should be able to tell which functions can execute locally without tracing every import or opening the manifest. A package policy alone cannot express that two neighbouring functions belong to different programs.
 
 Goals are reproducible selection, early diagnostics for indirect dependencies, an explicit interface for framework tools, and continued use of small independent packages.
+
+## End goal and implementation audit
+
+Write explicitly separated functions and components together. Build two native applications. A developer calls a marked service function with ordinary typed async syntax. An opted-in library generates the client binding, serialization, route and server dispatch. The client mounts locally compiled components from a server-composed view. The same GTI machinery must also work when every framework name, execution role and transport assumption is replaced.
+
+### Evidence at [GTI 2aae5d9c2](https://github.com/lang-gti-official/gti/commit/2aae5d9c247f6eba3310dd9c4721435ac96833d2)
+
+This is a source, specification and test audit. No new compiler or application test results are claimed.
+
+| Existing evidence | Reuse and remaining work |
+| --- | --- |
+| [Project facts](https://github.com/lang-gti-official/gti/blob/2aae5d9c2/src/driver/project_facts.cpp) and [scoped flag tests](https://github.com/lang-gti-official/gti/blob/2aae5d9c2/tests/lsp_project_facts_test.py) | Reuse targets, profiles and conditional flags. Add stable role identity and source availability here. |
+| [Declared attributes §3.12.3](https://github.com/lang-gti-official/gti/blob/2aae5d9c2/docs/language/static-semantics.md#3123-declared-attributes), [attribute fixture](https://github.com/lang-gti-official/gti/blob/2aae5d9c2/tests/slow/reflection/attributes.gti) and [std.meta](https://github.com/lang-gti-official/gti/blob/2aae5d9c2/stdlib/std/meta.gti) | Constant attribute objects work on class-like declarations and instance fields. Functions are explicitly excluded. Selected callable signatures and reflected methods provide building blocks. [RFC 0023](https://github.com/lang-gti-official/rfcs/pull/25) adds free-function attributes and scoped discovery. |
+| [Procedural macro contract](https://github.com/lang-gti-official/gti/blob/2aae5d9c2/docs/language/execution.md), [result tests](https://github.com/lang-gti-official/gti/blob/2aae5d9c2/tests/macro_result_parser_tests.cpp) and [tracked inputs](0018-macro-file-input.md) | Reuse checked expression expansion and tracked reads. [RFC 0024](https://github.com/lang-gti-official/rfcs/pull/26) adds generated declarations and environment-specific implementations in one checking phase. |
+| [Build output parser](https://github.com/lang-gti-official/gti/blob/2aae5d9c2/src/driver/build_script.cpp#L383) and [error cases](https://github.com/lang-gti-official/gti/blob/2aae5d9c2/tests/project/build_script_explicit_output_errors/test.transcript) | The approved script schema describes native inputs. [RFC 0025](https://github.com/lang-gti-official/rfcs/pull/27) adds tracked data outputs for release comparison. In-memory bindings can work independently. |
+| [Typed JSON](https://github.com/lang-gti-official/gti/blob/2aae5d9c2/docs/language/json.md), [async](https://github.com/lang-gti-official/gti/blob/2aae5d9c2/docs/language/async.md), [HTTP codec](https://github.com/lang-gti-official/gti/blob/2aae5d9c2/docs/language/http.md#serving-http11) and [connection fixture](https://github.com/lang-gti-official/gti/blob/2aae5d9c2/tests/slow/project/http_server_connections/web/src/session.gti) | Start with existing libraries. Implement routing, authorization, compatibility, component protocol, event handling and native mounting in packages. Verify transport scheduling and responsiveness in the application. |
+
+### How the proposals compose
+
+1. Resolve each plan independently. Keep the low-level invocation equivalent to the preset.
+2. Resolve application-selected marker registrations and source restrictions. Export only explicitly selected public contract facts from each producing plan.
+3. A library reads those facts and supplies checked declarations in each destination before call resolution. Excluded originals remain inaccessible. Paired generation receives public facts through a separate input, never through unrestricted reflection.
+4. Compile each checked program normally. A registered exporter can publish a versioned inventory for release verification. No server, client, hardware or simulator names are intrinsic to GTI.
 
 ## Non-goals
 
@@ -240,8 +263,8 @@ Compare clean and incremental wall time, peak memory, reused units, artifact byt
 2. Introduce optional aliases, root features and the shared resolver. Add named expansion and plan inspection. Demonstrate equivalence before adding policy.
 3. Add target policies and transitive checks including native and host edge classification. Integrate reports, LSP selection, caching and isolated multi-build outputs.
 4. Implement source annotations over the resolved identity. Cover lexical restrictions, interface consistency, role-specific analysis, diagnostics and LSP feedback before starting the framework experiment.
-5. Exercise the model in a separate framework prototype. Start with two native executables, shared owned request and response types, typed JSON, explicit async calls and a hand-registered set of native components. Keep server actions distinct from components that produce data describing a view.
-6. Test one server-side marketplace layout change against an unchanged desktop executable. Preserve keyed local focus and state. Reject unknown component identifiers safely, handle offline errors and require a client update for new native code. Version the protocol separately from the compiler. Evaluate generated bindings, reflection, streaming and deployment in follow-up proposals only if the prototype demonstrates a gap.
+5. Integrate function discovery and checked generation from the companion drafts. Handwritten bindings may establish a baseline only. Compare generated and handwritten versions in both projects.
+6. Add tracked inventories and run the paired acceptance suite below from clean and incremental builds.
 
 ## Validation and release criteria
 
@@ -251,7 +274,50 @@ Compare clean and incremental wall time, peak memory, reused units, artifact byt
 - Test all four annotation placements, multiple roles, inherited narrowing, empty intersections, misspelled roles, unconfigured builds and mismatched definitions. Confirm the invalid call fails through both interfaces and that a separate explicit client binding succeeds.
 - Check excluded types, overloads, function references, reflection, generated code and generic instantiations. Inspect LLVM output for absence of inactive definitions. Switch roles with identical flags and verify CLI, cached interfaces, hover and completion agree.
 - Exercise stale caches after editing a policy, dependency manifest, feature or profile. Compare CLI and LSP diagnostics for each context. Verify a distinct CLI tool can opt into database access without changing the database package.
-- Publish timings, migration examples and canonical driver and tooling documentation with implementation evidence. Framework experiments are independent of compiler release approval.
+- Publish timings, migration examples and canonical driver and tooling documentation with implementation evidence. A component may be reviewed independently. Record each project as pending, passed or failed separately from language approval.
+
+### Project A — Native service and desktop application
+
+**Pending.** Build a Prism marketplace fixture. The illustrative library API below uses a published action, a server component and a client component. These are library annotations. The action returns an owned result that can report transport errors.
+
+```gti
+[[server]]
+export async InstallResult request_install(PackageId id) {
+  return await authorize_install(id);
+}
+
+[[server_component]]
+export async View Marketplace() {
+  auto item = await featured_package();
+  return view! { <InstallButton id={item.id}/> };
+}
+
+[[client]]
+export View InstallButton(ButtonProps props) {
+  return view! {
+    <Button onClick={async [=]() {
+      auto result = await request_install(props.id);
+      show_result(result);
+    }}>Install</Button>
+  };
+}
+```
+
+1. Build a native service and desktop application from one project. Require generated route registration, codecs, dispatch, typed async client calls and component registration. No hand-written per-action endpoints, binding tables or client stubs.
+2. Launch both. Mount the server-composed page through Glazier. Click the local button and observe one authorized request and displayed response. Check denial, malformed input and offline failure. Local installation remains a separate desktop permission decision.
+3. Change only the service layout using supported components. Redeploy and refresh the unchanged running desktop. Preserve keyed state and keyboard focus. Reject unknown components safely. A new native widget requires a compatible client release.
+4. Verify private helpers are absent from the public inventory, no service body or database dependency ships in the desktop and no native UI implementation is linked into the service. Reject nontransferable signatures during generation. Detect incompatible versions in generated inventories.
+
+### Project B — Hardware and simulator
+
+**Pending.** In an independent package register `[[device::channel(7)]]` on `read_temperature()`. Bind the original to a hardware target and generate the same typed function from a deterministic fixture for a simulator. Use the same caller in both.
+
+1. Build and execute both outputs. Capture a real driver reading on the selected device and the expected fixture value in simulation. Record board and toolchain details. A host test double can supplement the hardware run.
+2. Verify the simulator excludes the driver and the hardware excludes the fixture. Neither project B artifact or generator may depend on the distributed application framework, Glazier or RPC. No compiler changes between projects.
+3. Change only the fixture and verify simulator invalidation. Change the channel number and compare regenerated inventories. Reject duplicate channel IDs and an unavailable call without a provider.
+4. Rename the roles in the project and registration, rebuild with the same compiler, and repeat. This tests that a framework can supply its own vocabulary.
+
+For each project retain the pinned source revisions, build commands, normalized plans, generated previews, inventories, artifact inspection and positive and negative test results. Both are required for end-to-end acceptance. Passing document checks alone leaves both pending.
 
 ## Decision record
 
@@ -266,8 +332,10 @@ Compare clean and incremental wall time, peak memory, reused units, artifact byt
 | 2027-01-01 | Proposed | Derive role identity from the target. Preserve the same availability checks through named and explicit builds even when features match. |
 | 2027-01-01 | Proposed | Support modules, namespace blocks, functions and types, with alternatives within an annotation and narrowing across scopes. |
 | 2027-01-01 | Proposed separation | Keep remote exposure, transport, client and server shorthand and UI composition in framework code. Evaluate code generation separately. |
+| 2027-01-01 | Owner direction | Require both the native distributed application and an unrelated hardware and simulator project. Preserve explicit source boundaries and generate the connecting calls at build time. |
+| 2027-01-01 | Proposed split | Separate metadata discovery, checked declaration generation and durable data outputs. Use existing JSON, async and HTTP facilities first. |
 
-No owner acceptance or implementation is recorded. Append dated review links and rationale as decisions change.
+No owner acceptance of the complete RFC or implementation is recorded. Append dated review links and rationale as decisions change.
 
 ## References
 
