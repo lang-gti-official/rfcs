@@ -7,7 +7,7 @@
 | Created | 2027-01-01 |
 | Updated | 2027-01-01 |
 | Area | tooling |
-| Proposal | pending |
+| Proposal | https://github.com/lang-gti-official/rfcs/pull/24 |
 | Decision | pending |
 | Implementation | none |
 | Supersedes | none |
