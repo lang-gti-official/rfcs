@@ -7,7 +7,7 @@
 | Created | 2027-01-01 |
 | Updated | 2027-01-01 |
 | Area | language |
-| Proposal | pending |
+| Proposal | https://github.com/lang-gti-official/rfcs/pull/25 |
 | Decision | pending |
 | Implementation | none |
 | Supersedes | none |
@@ -103,3 +103,5 @@ Should exported re-exports be separately selectable? How should generic speciali
 - [Public API projection proposal](https://github.com/lang-gti-official/rfcs/pull/13)
 - [Umbrella proposal and paired acceptance projects](https://github.com/lang-gti-official/rfcs/pull/24)
 - [Frontend semantic authority](https://github.com/lang-gti-official/gti/blob/2aae5d9c2/docs/decisions/001-frontend-semantic-authority.md) and [LSP authority](https://github.com/lang-gti-official/gti/blob/2aae5d9c2/docs/decisions/005-lsp-compiler-semantics.md)
+- [Checked declaration generation across environments](https://github.com/lang-gti-official/rfcs/pull/26)
+- [Tracked generated build outputs](https://github.com/lang-gti-official/rfcs/pull/27)
